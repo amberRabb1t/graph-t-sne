@@ -103,8 +103,8 @@ int main(int argc, char **argv) {
     double TimeTree = Now() - TimeStart;
 
     TimeStart = Now();
-    ComputeCentresOfMass(&Tree, 0);
-    double TimeCentres = Now() - TimeStart;
+    ComputeCentersOfMass(&Tree);
+    double TimeCenters = Now() - TimeStart;
 
     TimeStart = Now();
     double *Frep = malloc(2 * P.n * sizeof(double));
@@ -157,9 +157,9 @@ int main(int argc, char **argv) {
 
     printf("\nn = %ld, nnz = %ld, theta = %g, leaf capacity = %ld, %ld tree nodes\n", P.n, P.nnz, theta, LeafCapacity, Tree.NumNodes);
     printf("Times (s): P %.4f | Fattr %.4f | quadtree %.4f | centres of mass %.4f | walk %.4f | Barnes-Hut total %.4f\n",
-            TimeP, TimeAttr, TimeTree, TimeCentres, TimeWalk, TimeTree + TimeCentres + TimeWalk);
+            TimeP, TimeAttr, TimeTree, TimeCenters, TimeWalk, TimeTree + TimeCenters + TimeWalk);
     if (RunDirect) {
-        printf("Direct repulsion %.4f s, %.1fx slower than Barnes-Hut\n", TimeDirect, TimeDirect / (TimeTree + TimeCentres + TimeWalk));
+        printf("Direct repulsion %.4f s, %.1fx slower than Barnes-Hut\n", TimeDirect, TimeDirect / (TimeTree + TimeCenters + TimeWalk));
     }
 
     FreeQuadTree(&Tree);
@@ -266,18 +266,19 @@ double RepulsionBarnesHut(const quad_tree_t *Tree, double Theta, double *Frep) {
 double RepulsionDirect(const double *Y, int64_t n, double *Frep) {
     double Z = 0;
     for (int64_t j = 0; j < n; ++j) {
-        Frep[2*j] = 0;
-        Frep[2*j+1] = 0;
+        double Fx = 0, Fy = 0;
         for (int64_t k = 0; k < n; ++k) {
             if (j != k) {
                 double dx = Y[2*j] - Y[2*k];
                 double dy = Y[2*j+1] - Y[2*k+1];
                 double d = 1 / (1 + dx*dx + dy*dy);
                 Z += d;
-                Frep[2*j] += d*d * dx;
-                Frep[2*j+1] += d*d * dy;
+                Fx += d*d * dx;
+                Fy += d*d * dy;
             }
         }
+        Frep[2*j] = Fx;
+        Frep[2*j+1] = Fy;
     }
     for (int64_t j = 0; j < n; ++j) {
         Frep[2*j] /= Z;

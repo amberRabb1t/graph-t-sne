@@ -35,5 +35,5 @@ static int64_t NodesStartingAt(const quad_tree_t *Tree, int64_t s, const int64_t
 static void BuildNodes(quad_tree_t *Tree);
 
 quad_tree_t BuildQuadTree(const double *Y, int64_t n, int64_t LeafCapacity);
-void ComputeCentresOfMass(quad_tree_t *Tree, int Sequential);
+void ComputeCentersOfMass(quad_tree_t *Tree);
 void FreeQuadTree(quad_tree_t *Tree);

@@ -223,26 +223,43 @@ quad_tree_t BuildQuadTree(const double *Y, int64_t n, int64_t LeafCapacity) {
     return Tree;
 }
 
-void ComputeCentresOfMass(quad_tree_t *Tree, int Sequential) {
-    quad_node_t *Node = Tree->Node;
+#if defined(USE_OPENMP) || defined(USE_PTHREADS) || defined(USE_CILK)
 
-    if (Sequential) {
+    void ComputeCentersOfMass(quad_tree_t *Tree) {
+        quad_node_t *Node = Tree->Node;
+        for (int64_t i = 0; i < Tree->NumNodes; ++i) {
+            double SumX = 0, SumY = 0;
+            for (int64_t s = Node[i].Start; s < Node[i].End; ++s) {
+                SumX += Tree->SortedY[2*s];
+                SumY += Tree->SortedY[2*s+1];
+            }
+            double Count = (double)(Node[i].End - Node[i].Start);
+            Node[i].Cx = SumX / Count;
+            Node[i].Cy = SumY / Count;
+        }
+    }
+
+#else
+
+    void ComputeCentersOfMass(quad_tree_t *Tree) {
+        quad_node_t *Node = Tree->Node;
         // Reverse preorder visits children before their parent: first accumulate coordinate sums
         for (int64_t i = Tree->NumNodes - 1; i >= 0; --i) {
-            Node[i].Cx = 0;
-            Node[i].Cy = 0;
+            double SumX = 0, SumY = 0;
             if (Node[i].IsLeaf) {
                 for (int64_t s = Node[i].Start; s < Node[i].End; ++s) {
-                    Node[i].Cx += Tree->SortedY[2*s];
-                    Node[i].Cy += Tree->SortedY[2*s+1];
+                    SumX += Tree->SortedY[2*s];
+                    SumY += Tree->SortedY[2*s+1];
                 }
             }
             else {
                 for (int64_t c = i + 1; c < Node[i].Next; c = Node[c].Next) {
-                    Node[i].Cx += Node[c].Cx;
-                    Node[i].Cy += Node[c].Cy;
+                    SumX += Node[c].Cx;
+                    SumY += Node[c].Cy;
                 }
             }
+            Node[i].Cx = SumX;
+            Node[i].Cy = SumY;
         }
         // Then turn the sums into means
         for (int64_t i = 0; i < Tree->NumNodes; ++i) {
@@ -251,20 +268,8 @@ void ComputeCentresOfMass(quad_tree_t *Tree, int Sequential) {
             Node[i].Cy /= Count;
         }
     }
-    else {
-        for (int64_t i = 0; i < Tree->NumNodes; ++i) {
-            Node[i].Cx = 0;
-            Node[i].Cy = 0;
-            for (int64_t s = Node[i].Start; s < Node[i].End; ++s) {
-                Node[i].Cx += Tree->SortedY[2*s];
-                Node[i].Cy += Tree->SortedY[2*s+1];
-            }
-            double Count = (double)(Node[i].End - Node[i].Start);
-            Node[i].Cx /= Count;
-            Node[i].Cy /= Count;
-        }
-    }
-}
+
+#endif
 
 void FreeQuadTree(quad_tree_t *Tree) {
     free(Tree->Code);
