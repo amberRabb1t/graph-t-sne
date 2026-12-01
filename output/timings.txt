@@ -1,0 +1,6 @@
+P,Fattr,quadtree,centersofmass,walk,totalbarneshut,gradient
+0.407102,0.00169503,0.00368542,7.05901e-05,0.0568643,0.0606203,0.000314551
+P,Fattr,quadtree,centersofmass,walk,totalbarneshut,gradient
+0.402769,0.00176391,0.00365477,7.015e-05,0.056805,0.0605299,0.000315191
+P,Fattr,quadtree,centersofmass,walk,totalbarneshut,gradient
+0.395759,0.00162426,0.00376325,6.997e-05,0.0578244,0.0616576,0.000314941

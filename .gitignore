@@ -1,4 +1,7 @@
 starter/readdata
 *.o
 graph-t-sne
+graph-t-sne-cilk
+graph-t-sne-omp
+graph-t-sne-pthreads
 

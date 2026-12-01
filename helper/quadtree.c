@@ -6,6 +6,36 @@
 
 #define QUAD_MAX_DEPTH 32 // 32 bits per coordinate, 64-bit Morton codes
 
+// Iterations per chunk of the parallel loops (the sequential build runs each loop as one chunk)
+#define QUAD_GRAIN_POINTS 16384 // Cheap, uniform loops over the points
+#define QUAD_GRAIN_BUILD 2048   // Points per chunk while finding the nodes: the searches cost a little more
+#define QUAD_GRAIN_NODES 32     // Nodes per chunk for the centres of mass: a node costs as much as its points
+
+// What the parallel loops of BuildQuadTree share
+typedef struct {
+    quad_tree *Tree;
+    const double *Y;
+    double *ChunkBox; // Bounding box of each chunk: min x, max x, min y, max y
+    double Scale, MaxQ;
+} quad_build_job;
+
+// One pass of the radix sort: per chunk, the count of each byte value, which then becomes the first output slot of
+// that byte value for that chunk
+typedef struct {
+    const uint64_t *Code;
+    const int64_t *Index;
+    uint64_t *CodeOut;
+    int64_t *IndexOut;
+    int64_t (*Count)[256];
+    int Shift;
+} radix_pass;
+
+// The node-finding loops: per point, the nodes starting there (then their offsets), and per chunk, its total
+typedef struct {
+    quad_tree *Tree;
+    int64_t *Offset, *ChunkTotal;
+} node_job;
+
 // Interleave the bits of x with zeros: bit b of x goes to bit 2b
 static uint64_t SpreadBits(uint32_t x) {
     uint64_t v = x;
@@ -27,32 +57,74 @@ static inline int CommonDepth(uint64_t a, uint64_t b) {
     return a == b ? QUAD_MAX_DEPTH : __builtin_clzll(a ^ b) / 2;
 }
 
-// Stable LSD radix sort of (Code, Index) pairs by Code, one byte per pass. Passes where every key has the same byte are skipped.
-static void RadixSortByCode(uint64_t *Code, int64_t *Index, int64_t n) {
+static void RadixCountKernel(void *Context, int64_t Chunk, int64_t Lo, int64_t Hi) {
+    radix_pass *Pass = Context;
+    int64_t *Count = Pass->Count[Chunk];
+    memset(Count, 0, 256 * sizeof(int64_t));
+    for (int64_t i = Lo; i < Hi; ++i) {
+        ++Count[(Pass->Code[i] >> Pass->Shift) & 0xFF];
+    }
+}
+
+static void RadixScatterKernel(void *Context, int64_t Chunk, int64_t Lo, int64_t Hi) {
+    radix_pass *Pass = Context;
+    int64_t *Slot = Pass->Count[Chunk];
+    for (int64_t i = Lo; i < Hi; ++i) {
+        int64_t Dest = Slot[(Pass->Code[i] >> Pass->Shift) & 0xFF]++;
+        Pass->CodeOut[Dest] = Pass->Code[i];
+        Pass->IndexOut[Dest] = Pass->Index[i];
+    }
+}
+
+// Stable LSD radix sort of (Code, Index) pairs by Code, one byte per pass. Passes where every key has the same byte are
+// skipped. Each pass counts the byte values per chunk, turns the counts into output slots in (byte value, chunk)
+// order, which keeps the sort stable, and lets every chunk scatter its own pairs. The passes alternate between two
+// pairs of buffers, so *Code and *Index may come back as the other buffers (the old ones are freed).
+static void RadixSortByCode(uint64_t **Code, int64_t **Index, int64_t n) {
     uint64_t *CodeTemp = malloc(n * sizeof(uint64_t));
     int64_t *IndexTemp = malloc(n * sizeof(int64_t));
+
+    // One chunk per worker: the work per point is the same everywhere
+    const int64_t Grain = (n + NumWorkers() - 1) / NumWorkers();
+    const int64_t Chunks = NumChunks(n, Grain);
+    radix_pass Pass = {.Count = malloc(Chunks * sizeof(*Pass.Count))};
+
     for (int Shift = 0; Shift < 64; Shift += 8) {
-        int64_t Count[256] = {0};
-        for (int64_t i = 0; i < n; ++i) {
-            ++Count[(Code[i] >> Shift) & 0xFF];
+        Pass.Code = *Code;
+        Pass.Index = *Index;
+        Pass.CodeOut = CodeTemp;
+        Pass.IndexOut = IndexTemp;
+        Pass.Shift = Shift;
+        ParallelFor(n, Grain, RadixCountKernel, &Pass);
+
+        const int First = ((*Code)[0] >> Shift) & 0xFF;
+        int64_t FirstCount = 0;
+        for (int64_t c = 0; c < Chunks; ++c) {
+            FirstCount += Pass.Count[c][First];
         }
-        if (Count[(Code[0] >> Shift) & 0xFF] == n) {
+        if (FirstCount == n) {
             continue;
         }
+
         int64_t Offset = 0;
         for (int d = 0; d < 256; ++d) {
-            int64_t c = Count[d];
-            Count[d] = Offset;
-            Offset += c;
+            for (int64_t c = 0; c < Chunks; ++c) {
+                int64_t Count = Pass.Count[c][d];
+                Pass.Count[c][d] = Offset;
+                Offset += Count;
+            }
         }
-        for (int64_t i = 0; i < n; ++i) {
-            int64_t Dest = Count[(Code[i] >> Shift) & 0xFF]++;
-            CodeTemp[Dest] = Code[i];
-            IndexTemp[Dest] = Index[i];
-        }
-        memcpy(Code, CodeTemp, n * sizeof(uint64_t));
-        memcpy(Index, IndexTemp, n * sizeof(int64_t));
+        ParallelFor(n, Grain, RadixScatterKernel, &Pass);
+
+        // The sorted pairs are now in the temporary buffers: swap the roles instead of copying back
+        uint64_t *CodeSwap = *Code;
+        int64_t *IndexSwap = *Index;
+        *Code = CodeTemp;
+        *Index = IndexTemp;
+        CodeTemp = CodeSwap;
+        IndexTemp = IndexSwap;
     }
+    free(Pass.Count);
     free(CodeTemp);
     free(IndexTemp);
 }
@@ -98,7 +170,7 @@ static int64_t FirstAtLeast(const uint64_t *Code, int64_t s, uint64_t Limit) {
 
 // The nodes whose first point is sorted point s, outermost first; returns how many there are. If Node is not null,
 // they are also written to Node[Offset[s]], Node[Offset[s]+1], ..., with Next = Offset[End].
-static int64_t NodesStartingAt(const quad_tree_t *Tree, int64_t s, const int64_t *Offset, quad_node_t *Node) {
+static int64_t NodesStartingAt(const quad_tree *Tree, int64_t s, const int64_t *Offset, quad_node *Node) {
     const uint64_t *Code = Tree->Code;
     const int64_t n = Tree->n;
     int64_t End;
@@ -132,7 +204,7 @@ static int64_t NodesStartingAt(const quad_tree_t *Tree, int64_t s, const int64_t
         int IsLeaf = End - s <= Tree->LeafCapacity || Depth == QUAD_MAX_DEPTH;
         if (Node) {
             double CellSide = ldexp(Tree->Side, -Depth);
-            quad_node_t *Cell = &Node[Offset[s] + Count];
+            quad_node *Cell = &Node[Offset[s] + Count];
             Cell->Start = s;
             Cell->End = End;
             Cell->Diag2 = 2 * CellSide*CellSide;
@@ -147,77 +219,151 @@ static int64_t NodesStartingAt(const quad_tree_t *Tree, int64_t s, const int64_t
     }
 }
 
+// Count the nodes starting at each point of the chunk, and turn the counts into an exclusive prefix sum within the chunk
+static void CountNodesKernel(void *Context, int64_t Chunk, int64_t Lo, int64_t Hi) {
+    node_job *Job = Context;
+    int64_t Total = 0;
+    for (int64_t s = Lo; s < Hi; ++s) {
+        int64_t Count = NodesStartingAt(Job->Tree, s, 0, 0);
+        Job->Offset[s] = Total;
+        Total += Count;
+    }
+    Job->ChunkTotal[Chunk] = Total;
+}
+
+// Add the number of nodes starting in earlier chunks (ChunkTotal now holds each chunk's start)
+static void AddChunkStartKernel(void *Context, int64_t Chunk, int64_t Lo, int64_t Hi) {
+    node_job *Job = Context;
+    const int64_t Start = Job->ChunkTotal[Chunk];
+    for (int64_t s = Lo; s < Hi; ++s) {
+        Job->Offset[s] += Start;
+    }
+}
+
+static void WriteNodesKernel(void *Context, int64_t Chunk, int64_t Lo, int64_t Hi) {
+    (void)Chunk;
+    node_job *Job = Context;
+    for (int64_t s = Lo; s < Hi; ++s) {
+        NodesStartingAt(Job->Tree, s, Job->Offset, Job->Tree->Node);
+    }
+}
+
 // Build all nodes at once. Preorder lists nodes by their first point, and nodes sharing a first point outermost first,
 // so a node's index is the number of nodes starting before its first point, plus its place in its chain; and the
 // first node after its subtree is the first one starting at or after its End. Both loops are independent per point
-// (parallel fors), with one prefix sum between them.
-static void BuildNodes(quad_tree_t *Tree) {
+// (parallel fors), with one prefix sum between them, done in blocks: within each chunk, over the chunk totals, and
+// adding each chunk's start.
+static void BuildNodes(quad_tree *Tree) {
     const int64_t n = Tree->n;
-    int64_t *Offset = malloc((n + 1) * sizeof(int64_t));
+    const int64_t Chunks = NumChunks(n, QUAD_GRAIN_BUILD);
+    node_job Job = {
+        .Tree = Tree,
+        .Offset = malloc((n + 1) * sizeof(int64_t)),
+        .ChunkTotal = malloc(Chunks * sizeof(int64_t))
+    };
 
-    for (int64_t s = 0; s < n; ++s) {
-        Offset[s] = NodesStartingAt(Tree, s, 0, 0);
-    }
+    ParallelFor(n, QUAD_GRAIN_BUILD, CountNodesKernel, &Job);
 
-    // Exclusive prefix sum: Offset[s] becomes the number of nodes starting before point s
+    // Exclusive prefix sum over the chunk totals: ChunkTotal[c] becomes the number of nodes starting before chunk c
     int64_t Total = 0;
-    for (int64_t s = 0; s < n; ++s) {
-        int64_t Count = Offset[s];
-        Offset[s] = Total;
+    for (int64_t c = 0; c < Chunks; ++c) {
+        int64_t Count = Job.ChunkTotal[c];
+        Job.ChunkTotal[c] = Total;
         Total += Count;
     }
-    Offset[n] = Total;
-
-    for (int64_t s = 0; s < n; ++s) {
-        NodesStartingAt(Tree, s, Offset, Tree->Node);
+    if (Chunks > 1) {
+        ParallelFor(n, QUAD_GRAIN_BUILD, AddChunkStartKernel, &Job);
     }
+    Job.Offset[n] = Total;
+
+    ParallelFor(n, QUAD_GRAIN_BUILD, WriteNodesKernel, &Job);
     Tree->NumNodes = Total;
-    free(Offset);
+    free(Job.Offset);
+    free(Job.ChunkTotal);
 }
 
-quad_tree_t BuildQuadTree(const double *Y, int64_t n, int64_t LeafCapacity) {
-    quad_tree_t Tree = {
+static void BoundingBoxKernel(void *Context, int64_t Chunk, int64_t Lo, int64_t Hi) {
+    quad_build_job *Job = Context;
+    const double *Y = Job->Y;
+    double MinX = Y[2*Lo], MaxX = Y[2*Lo], MinY = Y[2*Lo+1], MaxY = Y[2*Lo+1];
+    for (int64_t i = Lo + 1; i < Hi; ++i) {
+        MinX = fmin(MinX, Y[2*i]);
+        MaxX = fmax(MaxX, Y[2*i]);
+        MinY = fmin(MinY, Y[2*i+1]);
+        MaxY = fmax(MaxY, Y[2*i+1]);
+    }
+    double *Box = &Job->ChunkBox[4*Chunk];
+    Box[0] = MinX;
+    Box[1] = MaxX;
+    Box[2] = MinY;
+    Box[3] = MaxY;
+}
+
+static void MortonCodeKernel(void *Context, int64_t Chunk, int64_t Lo, int64_t Hi) {
+    (void)Chunk;
+    quad_build_job *Job = Context;
+    quad_tree *Tree = Job->Tree;
+    const double *Y = Job->Y;
+    for (int64_t i = Lo; i < Hi; ++i) {
+        double Qx = fmin((Y[2*i] - Tree->MinX) * Job->Scale, Job->MaxQ);
+        double Qy = fmin((Y[2*i+1] - Tree->MinY) * Job->Scale, Job->MaxQ);
+        Tree->Code[i] = SpreadBits((uint32_t)Qx) | (SpreadBits((uint32_t)Qy) << 1);
+        Tree->Index[i] = i;
+    }
+}
+
+static void GatherSortedKernel(void *Context, int64_t Chunk, int64_t Lo, int64_t Hi) {
+    (void)Chunk;
+    quad_build_job *Job = Context;
+    quad_tree *Tree = Job->Tree;
+    const double *Y = Job->Y;
+    for (int64_t s = Lo; s < Hi; ++s) {
+        Tree->SortedY[2*s] = Y[2*Tree->Index[s]];
+        Tree->SortedY[2*s+1] = Y[2*Tree->Index[s]+1];
+    }
+}
+
+quad_tree BuildQuadTree(const double *Y, int64_t n, int64_t LeafCapacity) {
+    quad_tree Tree = {
         .n = n,
         .NumNodes = 0,
         .LeafCapacity = LeafCapacity < 1 ? 1 : LeafCapacity,
         .Code = malloc(n * sizeof(uint64_t)),
         .Index = malloc(n * sizeof(int64_t)),
         .SortedY = malloc(2*n * sizeof(double)),
-        .Node = malloc((2*n > 1 ? 2*n : 1) * sizeof(quad_node_t))
+        .Node = malloc((2*n > 1 ? 2*n : 1) * sizeof(quad_node))
     };
     if (n == 0) {
         return Tree;
     }
+    quad_build_job Job = {.Tree = &Tree, .Y = Y};
 
-    // Bounding square
+    // Bounding square: a box per chunk, then the box around those
+    const int64_t Chunks = NumChunks(n, QUAD_GRAIN_POINTS);
+    Job.ChunkBox = malloc(4 * Chunks * sizeof(double));
+    ParallelFor(n, QUAD_GRAIN_POINTS, BoundingBoxKernel, &Job);
     double MinX = Y[0], MaxX = Y[0], MinY = Y[1], MaxY = Y[1];
-    for (int64_t i = 1; i < n; ++i) {
-        MinX = fmin(MinX, Y[2*i]);
-        MaxX = fmax(MaxX, Y[2*i]);
-        MinY = fmin(MinY, Y[2*i+1]);
-        MaxY = fmax(MaxY, Y[2*i+1]);
+    for (int64_t c = 0; c < Chunks; ++c) {
+        MinX = fmin(MinX, Job.ChunkBox[4*c]);
+        MaxX = fmax(MaxX, Job.ChunkBox[4*c+1]);
+        MinY = fmin(MinY, Job.ChunkBox[4*c+2]);
+        MaxY = fmax(MaxY, Job.ChunkBox[4*c+3]);
     }
+    free(Job.ChunkBox);
     Tree.MinX = MinX;
     Tree.MinY = MinY;
-    Tree.Side = fmax(MaxX-MinX, MaxY-MinY);
+    Tree.Side = fmax(MaxX - MinX, MaxY - MinY);
     if (!(Tree.Side > 0)) {
         Tree.Side = 1;
     }
 
     // Quantize each coordinate to 32 bits and interleave them into a Morton code
-    const double Scale = 4294967296.0 / Tree.Side, MaxQ = 4294967295.0;
-    for (int64_t i = 0; i < n; ++i) {
-        double Qx = fmin((Y[2*i] - MinX) * Scale, MaxQ);
-        double Qy = fmin((Y[2*i+1] - MinY) * Scale, MaxQ);
-        Tree.Code[i] = SpreadBits((uint32_t)Qx) | (SpreadBits((uint32_t)Qy) << 1);
-        Tree.Index[i] = i;
-    }
+    Job.Scale = 4294967296.0 / Tree.Side;
+    Job.MaxQ = 4294967295.0;
+    ParallelFor(n, QUAD_GRAIN_POINTS, MortonCodeKernel, &Job);
 
-    RadixSortByCode(Tree.Code, Tree.Index, n);
-    for (int64_t s = 0; s < n; ++s) {
-        Tree.SortedY[2*s] = Y[2*Tree.Index[s]];
-        Tree.SortedY[2*s+1] = Y[2*Tree.Index[s]+1];
-    }
+    RadixSortByCode(&Tree.Code, &Tree.Index, n);
+    ParallelFor(n, QUAD_GRAIN_POINTS, GatherSortedKernel, &Job);
 
     BuildNodes(&Tree);
     return Tree;
@@ -225,9 +371,13 @@ quad_tree_t BuildQuadTree(const double *Y, int64_t n, int64_t LeafCapacity) {
 
 #if defined(USE_OPENMP) || defined(USE_PTHREADS) || defined(USE_CILK)
 
-    void ComputeCentersOfMass(quad_tree_t *Tree) {
-        quad_node_t *Node = Tree->Node;
-        for (int64_t i = 0; i < Tree->NumNodes; ++i) {
+    // Every node sums its own points, independently of the others. The chunks near the start of the preorder hold the
+    // biggest nodes (the root sums all n points), so the chunks are small and handed out dynamically.
+    static void CenterOfMassKernel(void *Context, int64_t Chunk, int64_t Lo, int64_t Hi) {
+        (void)Chunk;
+        quad_tree *Tree = Context;
+        quad_node *Node = Tree->Node;
+        for (int64_t i = Lo; i < Hi; ++i) {
             double SumX = 0, SumY = 0;
             for (int64_t s = Node[i].Start; s < Node[i].End; ++s) {
                 SumX += Tree->SortedY[2*s];
@@ -239,10 +389,14 @@ quad_tree_t BuildQuadTree(const double *Y, int64_t n, int64_t LeafCapacity) {
         }
     }
 
+    void ComputeCentersOfMass(quad_tree *Tree) {
+        ParallelFor(Tree->NumNodes, QUAD_GRAIN_NODES, CenterOfMassKernel, Tree);
+    }
+
 #else
 
-    void ComputeCentersOfMass(quad_tree_t *Tree) {
-        quad_node_t *Node = Tree->Node;
+    void ComputeCentersOfMass(quad_tree *Tree) {
+        quad_node *Node = Tree->Node;
         // Reverse preorder visits children before their parent: first accumulate coordinate sums
         for (int64_t i = Tree->NumNodes - 1; i >= 0; --i) {
             double SumX = 0, SumY = 0;
@@ -271,7 +425,7 @@ quad_tree_t BuildQuadTree(const double *Y, int64_t n, int64_t LeafCapacity) {
 
 #endif
 
-void FreeQuadTree(quad_tree_t *Tree) {
+void FreeQuadTree(quad_tree *Tree) {
     free(Tree->Code);
     free(Tree->Index);
     free(Tree->SortedY);
