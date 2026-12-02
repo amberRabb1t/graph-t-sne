@@ -16,6 +16,11 @@ Experiments:
 Each run happens in its own empty scratch directory, so the single record it appends to output/*.txt is exactly that
 run's. The machine (processor, memory, compilers and flags) is saved in results/machine.txt.
 
+Running only some builds (--builds) replaces their rows and keeps the other builds' rows of each experiment, e.g. to
+measure OpenMP again with idle threads sleeping instead of spinning:
+    OMP_WAIT_POLICY=passive python3 scripts/bench.py --builds omp
+The OpenMP wait policy of every OpenMP run is recorded in the CSV (column omp_wait_policy).
+
 Only the Python standard library is needed here; plot.py needs matplotlib.
 """
 
@@ -55,7 +60,7 @@ TIMING_COLUMNS = {
 ERROR_COLUMNS = {"beta": "error_beta", "Fattr": "error_Fattr", "Frep": "error_Frep", "Z": "error_Z"}
 
 COLUMNS = (["experiment", "build", "graph", "n", "nnz", "edges", "leaf_capacity", "theta", "threads_requested",
-            "threads", "subset", "repetition", "tree_nodes"]
+            "threads", "omp_wait_policy", "subset", "repetition", "tree_nodes"]
            + list(TIMING_COLUMNS.values()) + ["time_direct"] + list(ERROR_COLUMNS.values()))
 
 
@@ -176,7 +181,7 @@ def first_line(command):
 def save_machine(path, cores):
     lines = [f"Measured: {time.strftime('%Y-%m-%d %H:%M:%S %z')}",
              f"System: {platform.platform()}",
-             f"Cores available to the benchmark: {cores}",
+             f"Hardware threads available to the benchmark: {cores}",
              f"Python: {platform.python_version()}"]
     if shutil.which("lscpu"):
         out = subprocess.run(["lscpu"], capture_output=True, text=True).stdout
@@ -251,11 +256,20 @@ def main():
     save_machine(os.path.join(args.out, "machine.txt"), cores)
 
     done, failed, start = 0, 0, time.time()
+    omp_wait_policy = os.environ.get("OMP_WAIT_POLICY", "default").lower()
     for e in experiments:
         path = os.path.join(args.out, f"{e}.csv")
+        # Keep the rows of the builds not being run now
+        kept = []
+        if os.path.exists(path):
+            with open(path, newline="") as f:
+                kept = [row for row in csv.DictReader(f) if row.get("build") not in builds]
+            if kept:
+                print(f"{e}: keeping {len(kept)} earlier rows of the builds not run now")
         with open(path, "w", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=COLUMNS)
+            writer = csv.DictWriter(f, fieldnames=COLUMNS, restval="", extrasaction="ignore")
             writer.writeheader()
+            writer.writerows(kept)
             # Repetitions outermost, so slow drifts of the machine spread over every configuration alike
             for rep in range(1, args.reps + 1):
                 for run in plans[e]:
@@ -272,7 +286,7 @@ def main():
                         continue
                     row.update(experiment=e, build=run["build"], graph=run["graph"], leaf_capacity=run["leaf"],
                                theta=args.theta, threads_requested=run["threads"], subset=run["subset"],
-                               repetition=rep)
+                               repetition=rep, omp_wait_policy=omp_wait_policy if run["build"] == "omp" else "")
                     if row["threads"] != run["threads"]:
                         print(f"warning: {BUILDS[run['build']][1]} ran {row['threads']} threads, not {run['threads']}",
                               file=sys.stderr)

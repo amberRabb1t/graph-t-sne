@@ -164,6 +164,15 @@ int main(int argc, char **argv) {
     ParallelFor(P.n, GRAIN_SIMPLE, GradientKernel, &GradientJob);
     double TimeGradient = Now() - TimeStart;
 
+    // Read the gradient back. Nothing else uses it, so without this a compiler may drop its computation altogether
+    // (clang does, in the OpenCilk build), and the gradient phase would time nothing.
+    double GradientMax = 0;
+    for (int64_t j = 0; j < 2*P.n; ++j) {
+        GradientMax = fmax(GradientMax, fabs(Gradient[j]));
+    }
+    printf("The largest component of the gradient is %g.\n", GradientMax);
+    free(Gradient);
+
     // Error printing and saving (only if running a full graph, since a subset has no reference to compare against)
     FILE *File;
     if (HaveReference) {

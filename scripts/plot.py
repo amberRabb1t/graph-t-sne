@@ -6,12 +6,9 @@ Draw the report's plots from the measurements in results/*.csv (made by scripts/
     python3 scripts/plot.py --formats png,pdf    # also PDF, for the report
 
 For each experiment that has been run:
-    graphs_time_<phase>      time of one phase against n and against the number of edges, every graph
-    leaf_time_<phase>        time of one phase against the leaf capacity, coPapersDBLP
-    threads_time_<phase>     time of one phase against the number of threads p, coPapersDBLP
-    <experiment>_time_all    every phase at once (small multiples), for slides
-    <experiment>_errors      the four errors against the reference (graphs, leaf, threads)
-    threads_speedup          speedup of every phase against p
+    <experiment>_time_all    the time of every phase (small multiples): graphs, leaf, threads, subsets
+    <experiment>_errors      the four errors against the reference: graphs, leaf, threads
+    threads_speedup          the speedup of every phase against p
     subsets_repulsion        Barnes-Hut against the direct sum on the first n nodes of k49_norm_10NN, and break-even n
 
 Every point is the median of the repeated runs; the shaded band spans the fastest to the slowest run. The medians are
@@ -144,7 +141,7 @@ def machine_note(results):
         return ""
     text = open(path).read()
     model = re.search(r"Model name:\s*(.+)", text)
-    cores = re.search(r"Cores available to the benchmark: (\d+)", text)
+    cores = re.search(r"Hardware threads available to the benchmark: (\d+)", text)
     parts = [model.group(1).strip() if model else None, f"{cores.group(1)} hardware threads" if cores else None]
     return ", ".join(p for p in parts if p)
 
@@ -269,6 +266,9 @@ def setup_note(rows, varied, machine):
         parts.append(f"θ = {theta:g}")
     if varied == "graph":
         parts.append(", ".join(f"{SHORT[g]} = {g}" for g in GRAPHS_IN_ORDER if g in {r["graph"] for r in rows}))
+    policies = {r.get("omp_wait_policy", "") for r in rows if r["build"] == "omp"} - {"", "default"}
+    if policies:
+        parts.append("OpenMP with OMP_WAIT_POLICY=" + "/".join(sorted(policies)))
     reps = int(max(r["repetition"] for r in rows))
     text = "; ".join(parts) + f". Median of {reps} runs; band: fastest to slowest run."
     return text + (f" Machine: {machine}." if machine else "")
@@ -309,40 +309,6 @@ class Experiment:
 
 
 # ----- the plots -----
-
-def phase_plots(exp, out, formats, machine):
-    note = setup_note(exp.rows, exp.varied, machine)
-    flat = exp.xs if exp.name == "threads" else None
-    for key, column, title in PHASES:
-        if exp.name == "graphs":
-            # Against n and against the edges: two panels sharing the time axis (never two y-scales on one plot)
-            fig, axes = plt.subplots(1, 2, figsize=(10, 4.2), sharey=True)
-            for ax, x_key in zip(axes, ["n", "edges"]):
-                draw(ax, summarize(exp.rows, x_key, column), exp.builds)
-                exp.x_axis(ax, x_key)
-                time_axis(ax)
-            axes[0].set_ylabel("time")
-            axes[0].set_title(f"{title}: time across the graphs")
-        else:
-            fig, ax = plt.subplots(figsize=(6.6, 4.4))
-            data = summarize(exp.rows, exp.x_key, column)
-            draw(ax, data, exp.builds, flat_seq_over=flat)
-            if exp.name == "threads" and "seq" in data:
-                ideal = data["seq"][1][0] / np.array(exp.xs)
-                ax.plot(exp.xs, ideal, color=TEXT_2, linestyle=":", linewidth=1.2, label="ideal: sequential / p",
-                        zorder=2)
-            exp.x_axis(ax)
-            time_axis(ax)
-            ax.set_ylabel("time")
-            what = {"leaf": "against the leaf capacity", "threads": "against the number of threads",
-                    "subsets": "against n"}[exp.name]
-            ax.set_title(f"{title}: time {what}")
-            axes = [ax]
-        legend_above(fig, axes, exp.builds, extra=["ideal: sequential / p"])
-        fig.tight_layout(rect=(0, 0.04, 1, 0.92))
-        footer(fig, note)
-        save(fig, out, f"{exp.name}_time_{key}", formats)
-
 
 def overview(exp, out, formats, machine):
     fig, axes = plt.subplots(2, 4, figsize=(15, 7))
@@ -539,7 +505,6 @@ def main():
         if name == "subsets":
             subsets_plot(exp, out, formats, machine, args.results)
             continue
-        phase_plots(exp, out, formats, machine)
         error_plots(exp, out, formats, machine)
         if name == "threads":
             speedup_plot(exp, out, formats, machine)
