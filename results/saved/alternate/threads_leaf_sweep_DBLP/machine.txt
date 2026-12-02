@@ -1,0 +1,31 @@
+Measured: 2026-12-02 14:55:19 +0200
+System: Linux-6.8.0-151-generic-x86_64-with-glibc2.39
+Hardware threads available to the benchmark: 16
+Python: 3.12.3
+
+lscpu:
+  Architecture:                            x86_64
+  CPU(s):                                  16
+  Model name:                              AMD Ryzen 7 5800X3D 8-Core Processor
+  Thread(s) per core:                      2
+  Core(s) per socket:                      8
+  Socket(s):                               1
+  CPU max MHz:                             4550,1660
+  L1d cache:                               256 KiB (8 instances)
+  L2 cache:                                4 MiB (8 instances)
+  L3 cache:                                96 MiB (1 instance)
+  NUMA node(s):                            1
+
+Memory: 32783752 kB
+
+OpenMP runs: OMP_WAIT_POLICY=passive
+
+Compilers:
+  gcc: gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+  cilk: clang version 19.1.7 (https://github.com/OpenCilk/opencilk-project cd8ccfc1fd8293654dde7bf26657f08f89c7e54b)
+
+Compile commands (make -n -B all):
+  gcc -O3 -march=native -Wall -I/usr/include/hdf5/serial  -o graph-t-sne graph-t-sne.c -lmatio  -lm
+  gcc -O3 -march=native -Wall -fopenmp -DUSE_OPENMP -I/usr/include/hdf5/serial  -o graph-t-sne-omp graph-t-sne.c -lmatio  -lm
+  gcc -O3 -march=native -Wall -pthread -DUSE_PTHREADS -I/usr/include/hdf5/serial  -o graph-t-sne-pthreads graph-t-sne.c -lmatio  -lm
+  clang -O3 -march=native -Wall -fopencilk -DUSE_CILK -I/usr/include/hdf5/serial  -o graph-t-sne-cilk graph-t-sne.c -lmatio  -lm

@@ -51,7 +51,7 @@ $5\cdot10^{-14}$, and Barnes--Hut is \DirectRatioSeq$\times$ faster than the dir
 AMD Ryzen 7 5800X3D: 8 cores, 16 hardware threads (2 per core), 64\,KB L1 and 512\,KB L2 per core, 96\,MB shared
 L3; 32\,GB of DDR4 3200 MHz memory; Ubuntu 24.04, Linux 6.8. The sequential, OpenMP and Pthreads programs are built by
 \code{gcc 13.3} and the OpenCilk program by OpenCilk's \code{clang 19.1.7}, all with \code{-O3 -march=native} (plus
-\code{-fopenmp}, \code{-pthread} or \code{-fopencilk}). Default parameters: $u = 10$, $\theta = 0.5$, leaf capacity $m = 16$ and $p = 16$ threads unless the user specifies differently (except for $u$ which is hard-coded in); OpenMP runs with \code{OMP\_WAIT\_POLICY=passive} (Section~5). \code{scripts/bench.py} runs every param set required for the plots 5 times, each in an empty scratch directory, and keeps the results in \code{results/*.csv}; all figures and tables show the medians of these 5 runs per param set. The results presented here are from a past run, whose files are saved at \code{results/saved/proper/}.
+\code{-fopenmp}, \code{-pthread} or \code{-fopencilk}). Default parameters: $u = 10$, $\theta = 0.5$, leaf capacity $m = 16$ and $p = 16$ threads unless the user specifies differently (except for $u$ which is hard-coded in); OpenMP runs with \code{OMP\_WAIT\_POLICY=passive} (Section~5). \code{scripts/bench.py} runs every param set required for the plots 5 times, each in an empty scratch directory, and keeps the results in \code{results/*.csv}; all figures and tables show the medians of these 5 runs per param set. The results presented here are from a past runs, whose files are saved at \code{results/saved/} and can be recreated at will.
 
 \section{Approach}
 \textbf{One source file for all versions.} The program is a unity build, aka a single translation unit. Every parallel phase is a
@@ -121,15 +121,14 @@ $n$ (Section~4.5). The walk is 61--89\,\% of the sequential gradient on the unwe
 \centering
 \includegraphics[width=\linewidth]{figures/threads}
 \caption{Time of each phase against $p$ on \code{com-Amazon}. Dotted: the sequential time over $p$. Shaded: more
-threads than the 16 hardware threads.}
+threads than the 16 hardware threads. The behavior is the same for all 3 graphs when p > 16 (the figs don't fit in 4 pages so look at \code{results/saved/} to confirm), so the speedup comparisons are made for p = m = 16. The choice for m is justified later.}
 \label{fig:threads}
 \end{figure}
-Figure~\ref{fig:threads} sweeps $p$ on \code{com-Amazon}; the speedups in the below list (at $p = 8$ and 16, three models) are from its runs, separate from Table~\ref{tab:times}'s (which matches Fig. 1), whose sequential times differ by up to 6\,\% run to run (so, e.g., OpenCilk's attraction is 5.8$\times$ there and 6.1$\times$ here, with parallel times within 1\,\%). This is normal run-to-run variance.
+Figure~\ref{fig:threads} sweeps $p$ on \code{com-Amazon}; the speedups in the below bullet list ($p = 8$ and 16, 3 models) are from its runs, separate from Table~\ref{tab:times}'s (which matches Fig. 1), whose sequential times differ by up to 6\,\% run to run (so, e.g., OpenCilk's attraction is 5.8$\times$ there and 6.1$\times$ here, with parallel times within 1\,\%). This is normal run-to-run variance.
 \begin{itemize}
 \item \textbf{Walk} (\ThrWalkPthEight--\ThrWalkCilkEight$\times$ at $p = 8$, \ThrWalkPthSixteen--\ThrWalkCilkSixteen$\times$ at 16):
 points are independent and the tree is read-only and fits in cache, so it scales with the cores; the second
-hardware thread of each core adds 60\,\%, because the walk is branchy and waits on dependent loads, stalls that the
-other thread fills. Chunks of 128 sorted points, handed out dynamically, absorb dense regions that cost more.
+hardware thread of each core adds 60\,\%. I'm not sure why, but based on what I read about HT/SMT, it's because the walk is branchy (leaf/approx or not) and stalls on branch misprediction; the 2nd thread picks up the slack. 128-sorted-point chunks, handed out dynamically, absorb more costly dense regions.
 \item \textbf{$P$} (\ThrPPthEight--\ThrPCilkEight$\times$, \ThrPCilkSixteen--\ThrPPthSixteen$\times$): every $p_{ij}$
 reads its neighbor's $\beta$, max weight and sum. In \code{com-Amazon} the two ends of an edge are far apart in
 the numbering (median $|i-j| = 0.29n$, 1.5\,\% within 1024), so these reads miss the caches, and rows are short
@@ -139,15 +138,13 @@ reaches \PSpeedupD$\times$; k49's bisections are pure arithmetic: \PSpeedupK$\ti
 streams 16 bytes of $P$ per nonzero (value and row index) for about a dozen flops. On \code{coPapersDBLP} that is
 \FattrDBytes\,MB per call, so out of the L3: in \FattrDms\,ms it streams \FattrDBandwidth\,GB/s, the practical limit of
 the two DDR4 channels, so it is \FattrSpeedupD$\times$ at any $p$. On \code{com-Amazon} $P$ fits in the L3, but
-OpenMP and Pthreads stop at \ThrFattrPthSixteen--\ThrFattrOmpSixteen$\times$ while OpenCilk reaches \ThrFattrCilkSixteen$\times$ with the same chunks; I have not fully
-explained this; perhaps \code{clang} generates more optimized code for this than gcc - or work stealing works better?
+OpenMP and Pthreads stop at \ThrFattrPthSixteen--\ThrFattrOmpSixteen$\times$ while OpenCilk reaches \ThrFattrCilkSixteen$\times$ with the same chunks; I do not know how to explain this; perhaps \code{clang} generates more optimized code for this than gcc - or work stealing works better?
 \item \textbf{Quadtree} (\ThrTreePthEight--\ThrTreeCilkEight$\times$, \ThrTreeCilkSixteen--\ThrTreeOmpSixteen$\times$):
 the radix sort's passes are memory-bound scatters, and the phase is about 20 short parallel loops, each with its
 barrier and sequential combining (256 counts per chunk per pass); on the small k49 (3.6\,ms sequentially) the
 synchronization dominates and it reaches only 2.3--3.5$\times$.
 \item \textbf{Centers of mass} (\ThrComPthSixteen--\ThrComCilkSixteen$\times$): the parallel version does
-\ComOneThread$\times$ the work of the sequential one (each node sums its own points), and its span is the root's sum
-of all $n$ points; in absolute terms it is 0.3\,ms.
+more work than the sequential one, because each node sums its own points (vs reverse preorder for the sequential), and its span is the root's sum of all $n$ points.
 \item \textbf{More threads than hardware threads} ($p = 32, 64$): OpenMP and Pthreads stay flat (idle threads sleep;
 chunks are dynamic). OpenCilk's idle workers keep trying to steal, taking hardware threads from the workers that
 have work; phases made of many short loops suffer most (the tree: \CilkTreeSixteen\,ms at 16, \CilkTreeSixtyFour\,ms at 64).
@@ -201,14 +198,13 @@ and 2.8$\times$ with Pthreads), so the parallel ratio is the same.
 against \PNsA\,ns per nonzero), and \code{com-Amazon} is where $P$ scales worst (6.1$\times$ against 8.6$\times$).
 \item \textbf{In parallel}, the tree and the gradient assembly (\PredPthTree, \PredPthGrad) gain from more points per
 loop, against the loops' fixed costs. The \textbf{centers of mass} (\PredSeqCom{} sequentially) is the one miss I
-cannot explain: the tree has 7\,\% more nodes per point (\NodesPerPointD{} against \NodesPerPointA), but that adds
-only about 2\,\% of work, and even the fastest run is 14\,\% above the prediction, so it is not noise either (numbers from \code{results/saved/proper/graphs.csv}, not enough space left).
+cannot explain: the tree has 7\,\% more nodes per point (\NodesPerPointD{} against \NodesPerPointA), but I'm not sure that adds non-negligible work, and even the fastest run is 14\,\% above the prediction, so it is not noise either (numbers from \code{results/saved/proper/graphs.csv}, no space).
 \end{itemize}
 
 \section{One bug: OpenMP threads that would not sleep}
 The first OpenMP curves were erratic at $p = 16$: on a 100-node subset of k49 the attraction took
 4--18\,ms instead of microseconds, and the tree 96--180\,ms instead of 0.1\,ms, in most runs but not all; Pthreads
-and OpenCilk were smooth. Something was delaying the program by whole milliseconds, only in the OpenMP parallel version, only when the requested software threads were equal to the real hardware threads. It turns out that GCC's OpenMP makes an idle thread spin, by default, 300{,}000 times (about 3\,ms) after each parallel region before sleeping, but only 100 times when there are more threads than CPUs~[1]. So, when $p = 16$ the spinning threads hold all 16 hardware threads and spin for 3ms after every region, so any other process that wakes up must preempt one of them, and the next region waits for it until the next tick. OpenCilk does not use this approach, while the Pthreads threads were made to sleep in their barrier at once after each region. Fixed via setting the env variable \code{OMP\_WAIT\_POLICY=passive} to make idle threads sleep; it is read only once, at startup~[2]; \code{bench.py} sets it for every OpenMP run and the program warns when it is unset. The runs before and after are kept in \code{results/saved/bugged} and \code{proper} as (reproducible) evidence.
+and OpenCilk were smooth. Something was delaying the program by whole milliseconds, only in the OpenMP parallel version, only when the requested software threads were equal to the real hardware threads. It turns out that GCC's OpenMP makes an idle thread spin, by default, 300{,}000 times (about 3\,ms) after each parallel region before sleeping, but only 100 times when there are more threads than CPUs~[1]. So, when $p = 16$ the spinning threads hold all 16 hardware threads and spin for 3ms after every region, so any other process that wakes up must preempt one of them, and the next region waits for it until the next tick. OpenCilk does not use this approach, while the Pthreads threads were made to sleep in their barrier at once after each region. Fixed via setting the env variable \code{OMP\_WAIT\_POLICY=passive} to make idle threads sleep; it is read only once, at startup~[2]; \code{bench.py} sets it for every OpenMP run and the program warns when it is unset. The runs before and after the fix are kept in \code{results/saved/bugged} and \code{proper} as (reproducible) evidence.
 
 \textbf{Two more, smaller bugs:}
 \begin{enumerate}
