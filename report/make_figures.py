@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Make the report's figures and tables from the measurements in results/saved/proper/ (raw runs, made by
-scripts/bench.py), so that every plot, table and number in the report can be traced back to the data.
+Make the report's figures and tables from the measurements in results/saved/proper/ and, for the thread and
+leaf-capacity sweeps of k49_norm_10NN and coPapersDBLP, results/saved/alternate/ (raw runs, made by scripts/bench.py),
+so that every plot, table and number in the report can be traced back to the data.
 
     python3 report/make_figures.py          # writes report/figures/*.pdf and report/tables/*.tex
     cd report && latexmk -pdf report.tex    # then build the report
@@ -23,6 +24,13 @@ import plot  # noqa: E402  (load, summarize, styles)
 from plot import plt, ticker, STYLE, BUILDS, SHORT  # noqa: E402
 
 DATA = os.path.join(REPO, "results", "saved", "proper")
+ALTERNATE = os.path.join(REPO, "results", "saved", "alternate")
+# Each graph's thread sweep and leaf-capacity sweep (com-Amazon's are in DATA with the other experiments)
+SWEEP_DIRS = {
+    "k49_norm_10NN": os.path.join(ALTERNATE, "threads_leaf_sweep_k49"),
+    "com-Amazon": DATA,
+    "coPapersDBLP": os.path.join(ALTERNATE, "threads_leaf_sweep_DBLP"),
+}
 FIGURES = os.path.join(HERE, "figures")
 TABLES = os.path.join(HERE, "tables")
 GRAPHS = ["k49_norm_10NN", "com-Amazon", "coPapersDBLP"]
@@ -116,62 +124,96 @@ def figure_graphs(rows):
     save(fig, "graphs")
 
 
-# ----- Figure 2: every phase against the number of threads -----
+# ----- Figure 2: speedup of every phase against the number of threads, on every graph -----
 
-def figure_threads(rows, hardware_threads):
-    fig, axes = plt.subplots(2, 3, figsize=(WIDTH, 3.2))
-    ps = sorted({r["threads_requested"] for r in rows})
-    titles = [("time_P", "P (probabilities)")] + [p for p in PHASES if p[0] not in ("time_P", "time_gradient")]
-    for ax, (column, title) in zip(axes.ravel(), titles):
-        data = plot.summarize(rows, "threads_requested", column)
-        plot.draw(ax, data, BUILDS, flat_seq_over=ps)
-        sequential = data["seq"][1][0]
-        ax.plot(ps, sequential / np.array(ps), color=plot.TEXT_2, linestyle=":", linewidth=1.0,
-                label="ideal: sequential / $p$", zorder=2)
-        ax.axvspan(hardware_threads * 1.0001, max(ps) * 1.5, color="#f2f2f2", zorder=0, linewidth=0)
-        plot.set_x_ticks(ax, ps, [f"{p:.0f}" for p in ps], log_base=2)
-        plot.time_axis(ax)
-        ax.set_xlabel("threads $p$", labelpad=1)
-        ax.set_title(title, pad=3)
-    axes[0][0].set_ylabel("time")
-    axes[1][0].set_ylabel("time")
+THREAD_PHASES = [("time_P", "P (probabilities)"), ("time_Fattr", "Attraction"), ("time_quadtree", "Quadtree"),
+                 ("time_centersofmass", "Centers of mass"), ("time_walk", "Walk"), ("time_total", "Whole gradient")]
+
+
+def speedups(rows, column):
+    """{build: (p, median speedup, slowest-run speedup, fastest-run speedup, runs)} over the sequential median."""
+    data = plot.summarize(rows, "threads_requested", column)
+    sequential = data["seq"][1][0]
+    out = {}
+    for b in PARALLEL:
+        if b in data:
+            xs, med, lo, hi, runs = data[b]
+            out[b] = (xs, sequential / med, sequential / hi, sequential / lo, runs)
+    return out
+
+
+def figure_threads(sweeps, hardware_threads):
+    fig, axes = plt.subplots(3, 6, figsize=(WIDTH, 4.1), sharex=True, sharey=True)
+    for row, g in enumerate(GRAPHS):
+        rows = sweeps[g]
+        ps = sorted({r["threads_requested"] for r in rows})
+        for col, (column, title) in enumerate(THREAD_PHASES):
+            ax = axes[row][col]
+            ax.axvspan(hardware_threads * 1.0001, max(ps) * 1.6, color="#f2f2f2", zorder=0, linewidth=0)
+            ax.plot(ps, ps, color=plot.TEXT_2, linestyle=":", linewidth=1.0, label="ideal: $p$", zorder=2)
+            ax.axhline(1, color=STYLE["seq"]["color"], linestyle=STYLE["seq"]["linestyle"], linewidth=1.0,
+                       label="sequential", zorder=2)
+            plot.draw(ax, speedups(rows, column), PARALLEL)
+            plot.set_x_ticks(ax, ps, [f"{p:.0f}" if p in (1, 4, 16, 64) else "" for p in ps], log_base=2)
+            ax.set_yscale("log", base=2)
+            ax.set_ylim(0.15, 24)
+            ax.yaxis.set_major_locator(ticker.FixedLocator([0.25, 1, 4, 16]))
+            ax.yaxis.set_major_formatter(ticker.FixedFormatter(["1/4", "1", "4", "16"]))
+            ax.yaxis.set_minor_locator(ticker.NullLocator())
+            if row == 0:
+                ax.set_title(title, pad=3)
+            if row == 2:
+                ax.set_xlabel("threads $p$", labelpad=1)
+            if col == 0:
+                ax.set_ylabel(f"{SHORT[g]}: speedup", labelpad=2)
     legend(fig, ncol=5)
-    fig.tight_layout(h_pad=0.6, w_pad=0.6)
+    fig.tight_layout(h_pad=0.5, w_pad=0.3)
     save(fig, "threads")
 
 
-# ----- Figure 3: leaf capacity; Barnes-Hut against the direct sum -----
+# ----- Figure 3: Barnes-Hut against the leaf capacity, on every graph -----
 
-def figure_leaf_direct(leaf, subsets, breakeven):
+def figure_leaf(leafs):
     fig, axes = plt.subplots(1, 3, figsize=(WIDTH, 2.0))
+    for ax, g in zip(axes, GRAPHS):
+        rows = leafs[g]
+        plot.draw(ax, plot.summarize(rows, "leaf_capacity", "time_barneshut"), BUILDS)
+        ms = sorted({r["leaf_capacity"] for r in rows})
+        plot.set_x_ticks(ax, ms, [f"{m:.0f}" if i % 2 == 0 else "" for i, m in enumerate(ms)], log_base=2)
+        plot.time_axis(ax)
+        ax.axvline(16, color=plot.TEXT_2, linestyle=(0, (1, 2)), linewidth=0.9, zorder=1)
+        ax.set_xlabel("leaf capacity $m$", labelpad=1)
+        ax.set_title(g, pad=3)
+    axes[0].set_ylabel("time")
+    legend(fig, ncol=4)
+    fig.tight_layout(w_pad=0.8)
+    save(fig, "leaf")
+
+
+# ----- Figure 4: Barnes-Hut against the direct sum on the first n nodes of k49 -----
+
+def figure_direct(subsets, breakeven):
+    fig, axes = plt.subplots(1, 2, figsize=(WIDTH * 0.72, 2.0))
+    ns = sorted({r["n"] for r in subsets})
 
     ax = axes[0]
-    plot.draw(ax, plot.summarize(leaf, "leaf_capacity", "time_barneshut"), BUILDS)
-    ms = sorted({r["leaf_capacity"] for r in leaf})
-    plot.set_x_ticks(ax, ms, [f"{m:.0f}" if i % 2 == 0 else "" for i, m in enumerate(ms)], log_base=2)
-    plot.time_axis(ax)
-    ax.axvline(16, color=plot.TEXT_2, linestyle=(0, (1, 2)), linewidth=0.9, zorder=1)
-    ax.set_xlabel("leaf capacity $m$", labelpad=1)
-    ax.set_ylabel("time")
-    ax.set_title("(a) Barnes–Hut vs. leaf capacity", pad=3)
-
-    ax = axes[1]
     for build in ["seq", "pthreads"]:
         style = dict(STYLE[build])
         style.pop("label")
-        for column, linestyle, what in [("time_barneshut", "-", "Barnes–Hut"), ("time_direct", (0, (3, 1.5)), "direct")]:
+        for column, linestyle in [("time_barneshut", "-"), ("time_direct", (0, (3, 1.5)))]:
             xs, med, lo, hi, _ = plot.summarize([r for r in subsets if r["build"] == build], "n", column)[build]
             s = dict(style, linestyle=linestyle)
             if column == "time_direct":
                 s["markerfacecolor"] = "white"
-            ax.plot(xs, med, label=f"{NAME[build]}, {what}", **s)
-    plot.set_x_ticks(ax, sorted({r["n"] for r in subsets})[::2])
-    ax.set_xlim(min(r["n"] for r in subsets) / 1.2, max(r["n"] for r in subsets) * 1.2)
+            ax.plot(xs, med, **s)
+    plot.set_x_ticks(ax, ns[::2])
+    ax.set_xlim(ns[0] / 1.2, ns[-1] * 1.2)
     plot.time_axis(ax)
     ax.set_xlabel("$n$ (first $n$ nodes of k49)", labelpad=1)
-    ax.set_title("(b) Barnes–Hut and direct sum", pad=3)
+    ax.set_ylabel("time")
+    ax.set_title("(a) Barnes–Hut and direct sum", pad=3)
 
-    ax = axes[2]
+    ax = axes[1]
     ratios = {}
     for build in BUILDS:
         bh = plot.summarize([r for r in subsets if r["build"] == build], "n", "time_barneshut")[build]
@@ -180,12 +222,11 @@ def figure_leaf_direct(leaf, subsets, breakeven):
         ratios[build] = (bh[0], r, r, r, bh[4])
     plot.draw(ax, ratios, BUILDS)
     ax.axhline(1, color=plot.TEXT_2, linestyle=(0, (1, 2)), linewidth=0.9, zorder=1)
-    plot.set_x_ticks(ax, sorted({r["n"] for r in subsets})[::2])
-    ax.set_xlim(min(r["n"] for r in subsets) / 1.2, max(r["n"] for r in subsets) * 1.2)
+    plot.set_x_ticks(ax, ns[::2])
+    ax.set_xlim(ns[0] / 1.2, ns[-1] * 1.2)
     plot.log_y_ticks(ax, ticker.FuncFormatter(lambda v, _: f"{v:g}"))
     ax.set_xlabel("$n$", labelpad=1)
-    ax.set_title("(c) direct / Barnes–Hut", pad=3)
-    ax.get_legend_handles_labels()
+    ax.set_title("(b) direct / Barnes–Hut", pad=3)
     for build, n_star in breakeven.items():
         if n_star:
             ax.plot([n_star], [1], marker="|", markersize=7, color=STYLE[build]["color"], zorder=4)
@@ -193,7 +234,7 @@ def figure_leaf_direct(leaf, subsets, breakeven):
     fig.legend(handles, [NAME[b] for b in BUILDS], loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=4,
                frameon=False, handlelength=2.4)
     fig.tight_layout(w_pad=0.8)
-    save(fig, "leaf_direct")
+    save(fig, "direct")
 
 
 # ----- Tables and numbers -----
@@ -229,6 +270,33 @@ def table_times(rows):
                 cells.append(f"{seq / median_of(rows, b, column, graph=g):.1f}")
         rule = r"\midrule" + "\n" if column == "time_total" else ""
         lines.append(rule + f"{label} & " + " & ".join(cells) + r" \\")
+    lines += [r"\bottomrule", r"\end{tabular}"]
+    return "\n".join(lines)
+
+
+def value_range(values, digits=1):
+    lo, hi = f"{min(values):.{digits}f}", f"{max(values):.{digits}f}"
+    return lo if lo == hi else f"{lo}--{hi}"
+
+
+def speedup_range(rows, column, p, builds=PARALLEL):
+    sp = speedups(rows, column)
+    return value_range([dict(zip(sp[b][0], sp[b][1]))[p] for b in builds])
+
+
+def table_thread_speedups(sweeps):
+    """Speedup of each phase at p = 8 and 16, from each graph's own thread sweep: the range over the three models."""
+    phases = [("time_walk", "Walk"), ("time_P", "$P$"), ("time_Fattr", "Attraction"), ("time_quadtree", "Quadtree"),
+              ("time_centersofmass", "Centers of mass"), ("time_gradient", "Gradient assembly"),
+              ("time_total", "Whole gradient")]
+    lines = [r"\begin{tabular}{l" + "cc" * 3 + "}", r"\toprule",
+             " & " + " & ".join(rf"\multicolumn{{2}}{{c}}{{\texttt{{{tex(g)}}}}}" for g in GRAPHS) + r" \\",
+             " ".join(rf"\cmidrule(lr){{{2 + 2 * i}-{3 + 2 * i}}}" for i in range(3)),
+             "Phase & " + " & ".join(["$p = 8$", "$p = 16$"] * 3) + r" \\", r"\midrule"]
+    for column, label in phases:
+        cells = [speedup_range(sweeps[g], column, p) for g in GRAPHS for p in (8, 16)]
+        midrule = r"\midrule" + "\n" if column == "time_total" else ""
+        lines.append(midrule + f"{label} & " + " & ".join(cells) + r" \\")
     lines += [r"\bottomrule", r"\end{tabular}"]
     return "\n".join(lines)
 
@@ -298,7 +366,7 @@ def table_predictions(pred):
     return "\n".join(lines)
 
 
-def numbers(graphs, threads, leaf, subsets, breakeven, pred):
+def numbers(graphs, sweeps, leafs, subsets, breakeven, pred):
     """Numbers quoted in the text, as LaTeX macros (\\newcommand), so the text cannot drift from the data."""
     m = {}
     K, A, D = GRAPHS
@@ -317,29 +385,85 @@ def numbers(graphs, threads, leaf, subsets, breakeven, pred):
         m[f"PSpeedup{tag}"] = f"{min(p_):.1f}--{max(p_):.1f}"
         f_ = [speedup(graphs, b, "time_Fattr", graph=g) for b in PARALLEL]
         m[f"FattrSpeedup{tag}"] = f"{min(f_):.1f}--{max(f_):.1f}"
-    # Attraction on coPapersDBLP: bytes of P streamed per second at p = 16
-    nnz = [r["nnz"] for r in graphs if r["graph"] == D][0]
-    t = min(median_of(graphs, b, "time_Fattr", graph=D) for b in PARALLEL)
+    com_work, smt, loss, apart, apart_total = [], [], [], [], []
+    # Thread sweeps, per graph (K, A, D): speedups at p = 8, 16, 32, 64, per model and as a range over the three
+    words = {8: "Eight", 16: "Sixteen", 32: "ThirtyTwo", 64: "SixtyFour"}  # no digits in LaTeX macro names
+    ctags = [("time_walk", "Walk"), ("time_P", "P"), ("time_Fattr", "Fattr"), ("time_quadtree", "Tree"),
+             ("time_centersofmass", "Com"), ("time_gradient", "Grad"), ("time_total", "Total")]
+    for g, gtag in zip(GRAPHS, ["K", "A", "D"]):
+        rows = sweeps[g]
+        for column, ctag in ctags:
+            sp = speedups(rows, column)
+            for p, word in words.items():
+                m[f"ThrR{ctag}{word}{gtag}"] = speedup_range(rows, column, p)
+                m[f"ThrOP{ctag}{word}{gtag}"] = speedup_range(rows, column, p, ["omp", "pthreads"])
+                for b, btag in [("omp", "Omp"), ("pthreads", "Pth"), ("cilk", "Cilk")]:
+                    m[f"Thr{ctag}{btag}{word}{gtag}"] = f"{dict(zip(sp[b][0], sp[b][1]))[p]:.1f}"
+        # The parallel centers of mass on one thread, against the sequential ones: how much more work they do
+        com_work.append(median_of(rows, "pthreads", "time_centersofmass", threads_requested=1)
+                        / median_of(rows, "seq", "time_centersofmass"))
+        # What the second hardware thread of each core adds to the walk (p = 16 against p = 8)
+        sp = speedups(rows, "time_walk")
+        smt += [dict(zip(sp[b][0], sp[b][1]))[16] / dict(zip(sp[b][0], sp[b][1]))[8] - 1 for b in PARALLEL]
+        # OpenMP and Pthreads past the hardware threads: the whole gradient's loss from p = 16 to 64
+        if g != GRAPHS[0]:
+            sp = speedups(rows, "time_total")
+            loss += [1 - dict(zip(sp[b][0], sp[b][1]))[64] / dict(zip(sp[b][0], sp[b][1]))[16] for b in ["omp", "pthreads"]]
+        # The two sweeps are separate runs: how far apart their times at p = 16 are
+        for b in BUILDS:
+            p = 1 if b == "seq" else 16
+            for column, _ in ctags:
+                d = abs(median_of(rows, b, column, threads_requested=p) / median_of(graphs, b, column, graph=g) - 1)
+                (apart_total if column == "time_total" else apart).append(d)
+        m[f"TreeSeq{gtag}"] = fmt_ms(median_of(rows, "seq", "time_quadtree"))
+        m[f"CilkTreeSixteen{gtag}"] = fmt_ms(median_of(rows, "cilk", "time_quadtree", threads_requested=16))
+        m[f"CilkTreeSixtyFour{gtag}"] = fmt_ms(median_of(rows, "cilk", "time_quadtree", threads_requested=64))
+    m["ComWork"] = value_range(com_work)
+    m["WalkSmt"] = value_range([100 * v for v in smt], 0)
+    m["FlatLoss"] = f"{100 * max(loss):.0f}"
+    m["SweepApartTotal"] = f"{100 * max(apart_total):.0f}"
+    m["SweepApart"] = f"{100 * max(apart + apart_total):.0f}"
+    # Attraction on coPapersDBLP: bytes of P streamed per second at p = 16 (its own thread sweep)
+    rows = sweeps[D]
+    nnz = rows[0]["nnz"]
+    t = min(median_of(rows, b, "time_Fattr", threads_requested=16) for b in PARALLEL)
     m["FattrDBytes"] = f"{nnz * 16 / 1e6:.0f}"
     m["FattrDBandwidth"] = f"{nnz * 16 / t / 1e9:.0f}"
     m["FattrDms"] = f"{t * 1e3:.1f}"
+    # ... and its speedup from p = 8 on (OpenCilk only up to 16, past which it oversubscribes)
+    flat = []
+    for b in PARALLEL:
+        sp = dict(zip(*speedups(rows, "time_Fattr")[b][:2]))
+        flat += [v for p, v in sp.items() if p >= 8 and (b != "cilk" or p <= 16)]
+    m["FattrFlatD"] = f"{min(flat):.1f}--{max(flat):.1f}"
     m["NnzD"] = f"{nnz / 1e6:.1f}"
-    # Threads experiment (com-Amazon): speedups at p = 8 and 16
-    for b, tag in [("omp", "Omp"), ("pthreads", "Pth"), ("cilk", "Cilk")]:
-        for column, ctag in [("time_walk", "Walk"), ("time_P", "P"), ("time_Fattr", "Fattr"),
-                             ("time_quadtree", "Tree"), ("time_centersofmass", "Com"), ("time_total", "Total")]:
-            for p, word in [(8, "Eight"), (16, "Sixteen"), (64, "SixtyFour")]:  # no digits in LaTeX macro names
-                m[f"Thr{ctag}{tag}{word}"] = f"{speedup(threads, b, column, threads_requested=p):.1f}"
-    m["ComOneThread"] = f"{median_of(threads, 'pthreads', 'time_centersofmass', threads_requested=1) / median_of(threads, 'seq', 'time_centersofmass'):.1f}"
-    m["CilkTreeSixtyFour"] = fmt_ms(median_of(threads, "cilk", "time_quadtree", threads_requested=64))
-    m["CilkTreeSixteen"] = fmt_ms(median_of(threads, "cilk", "time_quadtree", threads_requested=16))
-    # Leaf capacity (com-Amazon): Barnes-Hut time at m = 16 and at the extremes, sequential
-    for mm in [1, 16, 32, 256]:
-        m[f"LeafSeq{['One', 'Sixteen', 'ThirtyTwo', 'TwoFiftySix'][[1, 16, 32, 256].index(mm)]}"] = \
-            fmt_ms(median_of(leaf, "seq", "time_barneshut", leaf_capacity=mm))
-    nodes = {r["leaf_capacity"]: r["tree_nodes"] for r in leaf}
-    m["NodesSixteen"] = f"{nodes[16]:,.0f}"
-    m["NodesOne"] = f"{nodes[1]:,.0f}"
+    # Leaf capacity, per graph and program: the best m, and how far m = 16 is from it
+    within, pairs, worst, exceptions, at_one, at_max = 0, 0, 0, [], [], []
+    for g, gtag in zip(GRAPHS, ["K", "A", "D"]):
+        rows = leafs[g]
+        ms = sorted({r["leaf_capacity"] for r in rows})
+        nodes = {r["leaf_capacity"]: r["tree_nodes"] for r in rows}
+        m[f"NodesOne{gtag}"] = f"{nodes[1]:,.0f}"
+        m[f"NodesSixteen{gtag}"] = f"{nodes[16]:,.0f}"
+        for b in BUILDS:
+            t = {mm: median_of(rows, b, "time_barneshut", leaf_capacity=mm) for mm in ms}
+            best = min(t, key=t.get)
+            pairs += 1
+            ratio = t[16] / t[best]
+            at_one.append(t[1] / t[best])
+            at_max.append(t[max(ms)] / t[best])
+            if ratio <= 1.05:
+                within += 1
+                worst = max(worst, ratio)
+            else:
+                exceptions.append((NAME[b], g, best, ratio))
+        m[f"LeafFrep{gtag}"] = value_range([r["error_Frep"] for r in rows], 4)
+    m["LeafWithin"] = f"{within} of the {pairs}"
+    m["LeafWorst"] = f"{(worst - 1) * 100:.0f}"
+    m["LeafException"] = "; ".join(f"{b} on \\code{{{tex(g)}}}: best $m = {best:.0f}$, {(r - 1) * 100:.0f}\\,\\% faster"
+                                  for b, g, best, r in exceptions) or "none"
+    m["LeafOne"] = f"{min(at_one):.2f}--{max(at_one):.2f}"
+    m["LeafMax"] = f"{min(at_max):.1f}--{max(at_max):.1f}"
     # Barnes-Hut against the direct sum on the whole k49
     full = max(r["n"] for r in subsets)
     for b, tag in [("seq", "Seq"), ("omp", "Omp"), ("pthreads", "Pth"), ("cilk", "Cilk")]:
@@ -348,7 +472,7 @@ def numbers(graphs, threads, leaf, subsets, breakeven, pred):
         m[f"DirectRatio{tag}"] = f"{d / bh:.0f}"
         m[f"DirectMs{tag}"] = fmt_ms(d)
         m[f"BhMs{tag}"] = fmt_ms(bh)
-        m[f"BreakEven{tag}"] = f"{breakeven[b]:,.0f}" if breakeven[b] else "--"
+        m[f"BreakEven{tag}"] = f"{breakeven[b]:,.0f}".replace(",", "{,}") if breakeven[b] else "--"
     # Predict, then measure: scale factors, per-unit costs that explain the misses, measured/predicted ratios
     m["ScaleEdges"] = f"{pred['scale']['edges']:.1f}"
     m["ScaleN"] = f"{pred['scale']['n']:.2f}"
@@ -371,9 +495,9 @@ def numbers(graphs, threads, leaf, subsets, breakeven, pred):
 
 def main():
     graphs = plot.load(os.path.join(DATA, "graphs.csv"))
-    threads = plot.load(os.path.join(DATA, "threads.csv"))
-    leaf = plot.load(os.path.join(DATA, "leaf.csv"))
     subsets = plot.load(os.path.join(DATA, "subsets.csv"))
+    sweeps = {g: plot.load(os.path.join(SWEEP_DIRS[g], "threads.csv")) for g in GRAPHS}
+    leafs = {g: plot.load(os.path.join(SWEEP_DIRS[g], "leaf.csv")) for g in GRAPHS}
     with open(os.path.join(DATA, "machine.txt")) as f:
         hardware_threads = int(next(l.split(":")[1] for l in f if l.startswith("Hardware threads")))
 
@@ -384,14 +508,16 @@ def main():
         breakeven[b] = plot.break_even(bh[0], d[1] / bh[1])
 
     figure_graphs(graphs)
-    figure_threads(threads, hardware_threads)
-    figure_leaf_direct(leaf, subsets, breakeven)
+    figure_threads(sweeps, hardware_threads)
+    figure_leaf(leafs)
+    figure_direct(subsets, breakeven)
 
     os.makedirs(TABLES, exist_ok=True)
     pred = predictions(graphs)
     for name, text in [("times", table_times(graphs)), ("errors", table_errors(graphs)),
+                       ("thread_speedups", table_thread_speedups(sweeps)),
                        ("predictions", table_predictions(pred)),
-                       ("numbers", numbers(graphs, threads, leaf, subsets, breakeven, pred))]:
+                       ("numbers", numbers(graphs, sweeps, leafs, subsets, breakeven, pred))]:
         with open(os.path.join(TABLES, name + ".tex"), "w") as f:
             f.write(text + "\n")
         print("wrote", os.path.join("report", "tables", name + ".tex"))
