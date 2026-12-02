@@ -1,0 +1,16 @@
+\begin{tabular}{llrrrrrrr}
+\toprule
+ & \multicolumn{2}{c}{scaled from \texttt{com-Amazon} by} & \multicolumn{3}{c}{sequential (ms)} & \multicolumn{3}{c}{Pthreads, $p = 16$ (ms)} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-6} \cmidrule(lr){7-9}
+Phase & & & pred. & meas. & ratio & pred. & meas. & ratio \\
+\midrule
+$P$ & edges & $\times$16.47 & 864 & 704 & 0.81 & 141 & 81.6 & 0.58 \\
+Attraction & edges & $\times$16.47 & 129 & 43.9 & 0.34 & 44.5 & 15.4 & 0.35 \\
+Quadtree & $n$ & $\times$1.61 & 53.6 & 53.2 & 0.99 & 8.24 & 6.80 & 0.83 \\
+Centers of mass & $n$ & $\times$1.61 & 1.03 & 1.20 & 1.17 & 0.518 & 0.528 & 1.02 \\
+Gradient assembly & $n$ & $\times$1.61 & 4.02 & 4.04 & 1.00 & 0.916 & 0.724 & 0.79 \\
+Walk & $n \log n$ & $\times$1.67 & 1250 & 1261 & 1.01 & 105 & 102 & 0.98 \\
+\midrule
+Whole gradient & sum of the above & & 2301 & 2067 & 0.90 & 300 & 208 & 0.69 \\
+\bottomrule
+\end{tabular}

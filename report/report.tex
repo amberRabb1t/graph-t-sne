@@ -1,0 +1,228 @@
+% Homework 1, Parallel & Distributed Computer Systems 2026: the t-SNE gradient of a graph with Barnes-Hut.
+% Build:  python3 make_figures.py   (figures/ and tables/ from ../results/saved/proper/*.csv)
+%         latexmk -pdf report.tex
+\documentclass[10pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[a4paper,left=1.6cm,right=1.6cm,top=1.4cm,bottom=1.6cm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage[font=small,labelfont=bf,skip=3pt]{caption}
+\usepackage[compact]{titlesec}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+
+\titleformat{\section}{\normalfont\large\bfseries}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\normalfont\normalsize\bfseries}{\thesubsection}{0.5em}{}
+\titlespacing*{\section}{0pt}{7pt plus 2pt minus 1pt}{3pt}
+\titlespacing*{\subsection}{0pt}{5pt plus 2pt minus 1pt}{2pt}
+\setlist{nosep,leftmargin=1.2em}
+\setlength{\parskip}{0pt}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\floatsep}{6pt plus 2pt minus 2pt}
+\setlength{\abovecaptionskip}{3pt}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\Frep}{F^{\mathrm{rep}}}
+\newcommand{\Fattr}{F^{\mathrm{attr}}}
+\newcommand{\fillin}[1]{\textbf{[#1]}}
+
+\input{tables/numbers}
+
+\title{\vspace{-0.6cm}\Large The t-SNE gradient of large graphs with Barnes--Hut,\\using Pthreads, OpenMP and OpenCilk}
+\author{\normalsize\fillin{Athanasios Chouklis, 10396} \quad \underline{Parallel \& Distributed Computer Systems 2026, Homework~1}\\
+\small Repository link with the code and data behind every plot and table:
+\url{https://github.com/amberRabb1t/graph-t-sne}}
+\date{\vspace{-0.9cm}}
+
+\begin{document}
+\maketitle
+
+\noindent
+One gradient $4(\Fattr - \Frep)$ of t-SNE is computed at the given state $Y_0$ for three graphs, sequentially and
+in three parallel models that share all their code. On 16 hardware threads the whole gradient is
+\TotalSpeedupK$\times$ (\code{k49\_norm\_10NN}), \TotalSpeedupA$\times$ (\code{com-Amazon}) and
+\TotalSpeedupD$\times$ (\code{coPapersDBLP}) faster than the sequential program; the four programs agree to
+$5\cdot10^{-14}$, and Barnes--Hut is \DirectRatioSeq$\times$ faster than the direct sum on \code{k49\_norm\_10NN}.
+
+\section{Machine and method}
+AMD Ryzen 7 5800X3D: 8 cores, 16 hardware threads (2 per core), 64\,KB L1 and 512\,KB L2 per core, 96\,MB shared
+L3; 32\,GB of DDR4 3200 MHz memory; Ubuntu 24.04, Linux 6.8. The sequential, OpenMP and Pthreads programs are built by
+\code{gcc 13.3} and the OpenCilk program by OpenCilk's \code{clang 19.1.7}, all with \code{-O3 -march=native} (plus
+\code{-fopenmp}, \code{-pthread} or \code{-fopencilk}). Default parameters: $u = 10$, $\theta = 0.5$, leaf capacity $m = 16$ and $p = 16$ threads unless the user specifies differently (except for $u$ which is hard-coded in); OpenMP runs with \code{OMP\_WAIT\_POLICY=passive} (Section~5). \code{scripts/bench.py} runs every param set required for the plots 5 times, each in an empty scratch directory, and keeps the results in \code{results/*.csv}; all figures and tables show the medians of these 5 runs per param set. The results presented here are from a past run, whose files are saved at \code{results/saved/proper/}.
+
+\section{Approach}
+\textbf{One source file for all versions.} The program is a unity build, aka a single translation unit. Every parallel phase is a
+\emph{kernel} over a range of indices, run by \code{ParallelFor(n, grain, kernel, context)}, which has four
+interchangeable bodies chosen at compile time. The sequential one calls the kernel once on the whole range, so it pays nothing for the abstraction. The parallel ones cut the range into chunks of \code{grain} iterations. Pthreads keeps a pool of $p-1$ (on top of the main thread - which also computes - so $p$ total) threads, started once; they meet the caller at a barrier, take chunks from an atomic counter until none are left, and meet again. OpenMP runs \code{parallel for schedule(dynamic,1)} over the chunks. Finally, OpenCilk runs a \code{cilk\_for} over the chunks (grain size 1), balanced by work stealing. A kernel writes only to its own iterations or to a slot of its own chunk; sums and minima (Z, the bounding box, histograms, prefix sums) are combined from the per-chunk slots afterwards, so no kernel uses a lock or an atomic. Grains: 64 rows for $P$ and the attraction (row costs vary with the degree), 128 points for the walk, 2048 points for finding the tree's nodes, 32 nodes for the centers of mass, 16384 for cheap uniform loops. Cheaper/less size-varied loops = larger grain.
+
+\textbf{$P$ and the attraction.} $W$ and $P$ are stored by columns (CSC), and, being symmetric, column $j$ holds row
+$j$. One pass finds each row's max weight and its $\beta_j$ by bisection (2x the upper bound till $H_j \leq \log u$, then bisect to $|H_j - \log u| < 10^{-5}$; uniform $\implies \beta_j = 0$) and its
+sum of scaled weights; having both values, a 2nd pass computes each $p_{ij}$. $\Fattr_j$ loops over
+column $j$ of $P$, computing $p_{ij}(1+d_{ij}^2)^{-1}$ on the fly: each point writes only its own force.
+
+\textbf{The quadtree.} The coordinates are quantized to 32 bits in the bounding square and interleaved into 64-bit
+Morton codes, and the (code, index) pairs are sorted by an LSD radix sort, one byte per pass. In this Z-order every
+quadtree cell, at any depth, is a contiguous range of the sorted points. A node is the \emph{smallest} grid cell
+holding its range: its depth is the number of leading 2-bit digits shared by the range's first and last codes
+(\code{clz(a\^{}b)/2}), so the tree has no chains of single children and at most $2n-1$ nodes. A node holding more
+than $m$ points is split by its next digit into 2 to 4 children. Nodes are stored in \emph{preorder}, each with its
+point range, squared diagonal, center of mass and \code{Next}, the index just after its subtree.
+
+\textbf{Building the tree.} In preorder, nodes are ordered by their first point, and
+nodes sharing a first point outermost first. So if $\mathrm{Off}[s]$ counts the nodes starting before point $s$, the
+nodes starting at $s$ get indices $\mathrm{Off}[s], \mathrm{Off}[s]+1, \ldots$, and $\code{Next} = \mathrm{Off}[\mathrm{End}]$. Point $s$ finds its nodes alone: if its code differs from point $s-1$'s in digit $D$, the depth-$D$ cell holding both is the only node that can separate them, and it does if it holds more than $m$ points; then the child starting at $s$, and that child's first children down to a leaf, start at $s$ (cell ranges are found by galloping searches on the sorted codes). Building is a parallel count per point, a blocked prefix sum, and a parallel write per point. The radix sort is parallel too: per-chunk histograms, offsets scanned in (byte, chunk) order, which keeps it stable,
+and a scatter per chunk. This process requires no recursion and no stack. \emph{Centers of mass}: the sequential program sums children in reverse preorder ($O(n)$); the parallel ones let every node independently sum its own points ($O(n \cdot \text{depth})$).
+
+\textbf{The walk.} Each sorted point walks the array from the root: a cell is accepted if
+$r_{\mathrm{cell}}^2 < \theta^2 d^2$ ($r_{\mathrm{cell}}$ the diagonal) and the point is not inside it
+($\mathrm{Start} \le s < \mathrm{End}$, which also excludes the self-interaction exactly), and then
+$i \leftarrow \code{Next}$; a leaf is summed point by point, skipping $s$; otherwise $i \leftarrow i+1$ descends.
+Consecutive sorted points are neighbours in the plane, so a chunk of them visits nearly the same cells.
+
+\section{Correctness}
+\begin{table}[h]
+\centering\small
+\input{tables/errors}
+\caption{Largest error against the reference over every build and run ($\beta$, $\Fattr$: max absolute; $\Frep$:
+max error over $\max|\Frep_{\mathrm{ref}}|$; $Z$: relative). Expected: $\beta$ to $10^{-4}$ on k49 (bisection
+tolerance), round-off elsewhere; $\Frep$ and $Z$ about $10^{-2}$ or less.}
+\label{tab:errors}
+\end{table}
+\noindent All errors are within the expected bounds (Table~\ref{tab:errors}), and the four programs agree: $\beta$ is identical, $\Fattr$ identical among the \code{gcc} builds and within
+$2.2\cdot10^{-21}$ for \code{clang}, and $\Frep$ and $Z$ within $5\cdot10^{-14}$ (relative), from the different
+order of the center-of-mass sums (saved outputs are in \code{output/saved/}).
+
+\section{Results}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/graphs}
+\caption{Time of each phase on the three graphs; $p = m = 16$ for the parallel programs. $P$ and the attraction are
+plotted against the edges, the other phases against $n$. Lines: medians of 5 runs; bands: fastest to slowest.}
+\label{fig:graphs}
+\end{figure}
+\begin{table}[t]
+\centering\small\setlength{\tabcolsep}{3.2pt}
+\input{tables/times}
+\caption{Sequential time and speedup of each parallel program at $p = m = 16$ (medians of 5 runs).}
+\label{tab:times}
+\end{table}
+
+\subsection{Across the graphs}
+Each phase follows the size its algorithm depends on (Fig.~\ref{fig:graphs}, Table~\ref{tab:times}). $P$ grows with
+the edges, except that the weighted \code{k49\_norm\_10NN} needs a bisection per row, which makes it the most costly
+phase there; the unweighted graphs have uniform rows. The attraction also grows with the edges (following $P$), while the tree, the centers of mass and the gradient assembly with $n$ (93--99\,ns per point for the tree), and the walk slightly faster than
+$n$ (Section~4.5). The walk is 61--89\,\% of the sequential gradient on the unweighted graphs, and $P$ 87\,\% on k49.
+
+\subsection{Against the number of threads: what limits each phase}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/threads}
+\caption{Time of each phase against $p$ on \code{com-Amazon}. Dotted: the sequential time over $p$. Shaded: more
+threads than the 16 hardware threads.}
+\label{fig:threads}
+\end{figure}
+Figure~\ref{fig:threads} sweeps $p$ on \code{com-Amazon}; the speedups in the below list (at $p = 8$ and 16, three models) are from its runs, separate from Table~\ref{tab:times}'s (which matches Fig. 1), whose sequential times differ by up to 6\,\% run to run (so, e.g., OpenCilk's attraction is 5.8$\times$ there and 6.1$\times$ here, with parallel times within 1\,\%). This is normal run-to-run variance.
+\begin{itemize}
+\item \textbf{Walk} (\ThrWalkPthEight--\ThrWalkCilkEight$\times$ at $p = 8$, \ThrWalkPthSixteen--\ThrWalkCilkSixteen$\times$ at 16):
+points are independent and the tree is read-only and fits in cache, so it scales with the cores; the second
+hardware thread of each core adds 60\,\%, because the walk is branchy and waits on dependent loads, stalls that the
+other thread fills. Chunks of 128 sorted points, handed out dynamically, absorb dense regions that cost more.
+\item \textbf{$P$} (\ThrPPthEight--\ThrPCilkEight$\times$, \ThrPCilkSixteen--\ThrPPthSixteen$\times$): every $p_{ij}$
+reads its neighbor's $\beta$, max weight and sum. In \code{com-Amazon} the two ends of an edge are far apart in
+the numbering (median $|i-j| = 0.29n$, 1.5\,\% within 1024), so these reads miss the caches, and rows are short
+(5.5 entries); \code{coPapersDBLP}'s neighbors are numbered closer (median $|i-j| = 70$, 59\,\% within 1024), and it
+reaches \PSpeedupD$\times$; k49's bisections are pure arithmetic: \PSpeedupK$\times$. Row lengths differ: dynamic chunks.
+\item \textbf{Attraction} (\ThrFattrPthEight--\ThrFattrCilkEight$\times$, \ThrFattrPthSixteen--\ThrFattrCilkSixteen$\times$): the sparse product
+streams 16 bytes of $P$ per nonzero (value and row index) for about a dozen flops. On \code{coPapersDBLP} that is
+\FattrDBytes\,MB per call, so out of the L3: in \FattrDms\,ms it streams \FattrDBandwidth\,GB/s, the practical limit of
+the two DDR4 channels, so it is \FattrSpeedupD$\times$ at any $p$. On \code{com-Amazon} $P$ fits in the L3, but
+OpenMP and Pthreads stop at \ThrFattrPthSixteen--\ThrFattrOmpSixteen$\times$ while OpenCilk reaches \ThrFattrCilkSixteen$\times$ with the same chunks; I have not fully
+explained this; perhaps \code{clang} generates more optimized code for this than gcc - or work stealing works better?
+\item \textbf{Quadtree} (\ThrTreePthEight--\ThrTreeCilkEight$\times$, \ThrTreeCilkSixteen--\ThrTreeOmpSixteen$\times$):
+the radix sort's passes are memory-bound scatters, and the phase is about 20 short parallel loops, each with its
+barrier and sequential combining (256 counts per chunk per pass); on the small k49 (3.6\,ms sequentially) the
+synchronization dominates and it reaches only 2.3--3.5$\times$.
+\item \textbf{Centers of mass} (\ThrComPthSixteen--\ThrComCilkSixteen$\times$): the parallel version does
+\ComOneThread$\times$ the work of the sequential one (each node sums its own points), and its span is the root's sum
+of all $n$ points; in absolute terms it is 0.3\,ms.
+\item \textbf{More threads than hardware threads} ($p = 32, 64$): OpenMP and Pthreads stay flat (idle threads sleep;
+chunks are dynamic). OpenCilk's idle workers keep trying to steal, taking hardware threads from the workers that
+have work; phases made of many short loops suffer most (the tree: \CilkTreeSixteen\,ms at 16, \CilkTreeSixtyFour\,ms at 64).
+\end{itemize}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/leaf_direct}
+\caption{(a) Barnes--Hut (tree, centers, walk) against the leaf capacity on \code{com-Amazon}, $p = 16$.
+(b) Barnes--Hut (solid) and the direct sum (dashed) on the first $n$ nodes of \code{k49\_norm\_10NN}, sequential and
+Pthreads ($p = 16$). (c) Their ratio for every program; ticks on the line at 1 mark the break-even $n$.}
+\label{fig:leafdirect}
+\end{figure}
+
+\subsection{Leaf capacity}
+Small leaves make a deep tree with many cells to visit ($m = 1$: \NodesOne{} nodes, \LeafSeqOne\,ms sequential);
+large leaves make long direct sums ($m = 256$: \LeafSeqTwoFiftySix\,ms). The walk is fastest at $m = 16$--32 in all
+four programs (Fig.~\ref{fig:leafdirect}a), and the errors hardly change with $m$ ($\Frep$: 0.0079--0.0082), so
+$m = 16$ (\NodesSixteen{} nodes, \LeafSeqSixteen\,ms).
+
+\subsection{Barnes--Hut against the direct sum}
+On the whole \code{k49\_norm\_10NN}, the direct $O(n^2)$ repulsion takes \DirectMsSeq\,ms sequentially and
+\DirectMsPth\,ms with Pthreads (\DirectParallelSpeedup$\times$ at best over the three models), and Barnes--Hut is
+\DirectRatioSeq$\times$ faster sequentially and \DirectRatioCilk--\DirectRatioPth$\times$ in parallel
+(Fig.~\ref{fig:leafdirect}b,c). On the first $n$ nodes, the direct sum is faster below $n \approx \BreakEvenSeq$
+sequentially and below $n \approx \BreakEvenCilk$ (OpenCilk) to \BreakEvenOmp{} (OpenMP) in parallel: the direct sum
+is one perfectly parallel loop, while Barnes--Hut builds its tree in over a dozen short parallel loops (the radix
+sort alone runs 16, whatever $n$), each with a fixed synchronization cost.
+
+\subsection{Predict, then measure}
+\begin{table}[t]
+\centering\small\setlength{\tabcolsep}{4pt}
+\input{tables/predictions}
+\caption{Times on \code{coPapersDBLP}: predicted by scaling \code{com-Amazon}'s by the size each phase follows, and
+measured.}
+\label{tab:predict}
+\end{table}
+Each phase on \code{coPapersDBLP} is predicted from \code{com-Amazon}, the other unweighted graph, scaled by the size
+its cost follows: the edges for $P$ and the attraction ($\times$\ScaleEdges), $n \log n$ for the walk
+($\times$\ScaleNlogn), $n$ for the rest ($\times$\ScaleN). \code{k49} checks that the cost per unit holds (Fig. 1):
+the tree costs \TreeNsK{} and \TreeNsA\,ns per point on the two; its $P$ is no guide (bisection: \PNsK\,ns per nonzero
+against \PNsA). Sequentially the tree, grad assembly and walk land within 1\,\% (Table~\ref{tab:predict}).
+The misses:
+\begin{itemize}
+\item \textbf{Attraction}, 3$\times$ faster than predicted (\PredSeqFattr, \PredPthFattr): its cost per nonzero falls
+with row length and locality. \code{coPapersDBLP}'s rows are 10$\times$ longer (\RowLengthD{} entries against
+\RowLengthA) and its neighbors numbered close (Section~4.2): \FattrNsD\,ns per nonzero against \FattrNsA; k49, with
+\RowLengthK{} per row and \FattrNsK\,ns, had hinted at it. Both graphs' attraction scales about equally (2.9$\times$
+and 2.8$\times$ with Pthreads), so the parallel ratio is the same.
+\item \textbf{$P$} (\PredSeqP, \PredPthP): the same locality makes the neighbors' values cheaper to read (\PNsD{}
+against \PNsA\,ns per nonzero), and \code{com-Amazon} is where $P$ scales worst (6.1$\times$ against 8.6$\times$).
+\item \textbf{In parallel}, the tree and the gradient assembly (\PredPthTree, \PredPthGrad) gain from more points per
+loop, against the loops' fixed costs. The \textbf{centers of mass} (\PredSeqCom{} sequentially) is the one miss I
+cannot explain: the tree has 7\,\% more nodes per point (\NodesPerPointD{} against \NodesPerPointA), but that adds
+only about 2\,\% of work, and even the fastest run is 14\,\% above the prediction, so it is not noise either (numbers from \code{results/saved/proper/graphs.csv}, not enough space left).
+\end{itemize}
+
+\section{One bug: OpenMP threads that would not sleep}
+The first OpenMP curves were erratic at $p = 16$: on a 100-node subset of k49 the attraction took
+4--18\,ms instead of microseconds, and the tree 96--180\,ms instead of 0.1\,ms, in most runs but not all; Pthreads
+and OpenCilk were smooth. Something was delaying the program by whole milliseconds, only in the OpenMP parallel version, only when the requested software threads were equal to the real hardware threads. It turns out that GCC's OpenMP makes an idle thread spin, by default, 300{,}000 times (about 3\,ms) after each parallel region before sleeping, but only 100 times when there are more threads than CPUs~[1]. So, when $p = 16$ the spinning threads hold all 16 hardware threads and spin for 3ms after every region, so any other process that wakes up must preempt one of them, and the next region waits for it until the next tick. OpenCilk does not use this approach, while the Pthreads threads were made to sleep in their barrier at once after each region. Fixed via setting the env variable \code{OMP\_WAIT\_POLICY=passive} to make idle threads sleep; it is read only once, at startup~[2]; \code{bench.py} sets it for every OpenMP run and the program warns when it is unset. The runs before and after are kept in \code{results/saved/bugged} and \code{proper} as (reproducible) evidence.
+
+\textbf{Two more, smaller bugs:}
+\begin{enumerate}
+\item \code{clang} deleted the gradient assembly in the OpenCilk program, since nothing read the result (plot curve was a few\,ns $\forall$ n); the program now reads it. I did notice this, but I was pre-occupied with the OpenMP bug and left it for later; when I finally decided to get Claude's diagnosis, it also diagnosed this one, without having asked for it.
+\item When writing the initial sequential code by hand, I made it so that the \code{RepulsionDirect()} function that calculates $Frep$ via the direct sum does not use local variables for the sum; instead, it accumulates it into the \code{Frep} memory addresses directly. This caused the direct sum to be roughly 60x slower than the Barnes-Hut approximation (\code{k49\_norm\_10NN} sequentially); it became $\sim$30x as shown above after changing the function to use local accumulators instead, and only write to the memory addresses at the end of each point's sweep (of every other point).
+\end{enumerate}
+
+\section{Use of AI assistants}
+Claude (Anthropic) was used as a coding assistant: to discuss the design of the quadtree (Morton codes, compressed
+tree, preorder with skip indices, the build without a stack), to explain it in detail, and to write the first versions. Building the parallel versions for OpenMP and OpenCilk was easy, but Claude was used to help me make it all one source file with macros instead of repeating code. The biggest and most time-consuming difficulty was, of course, the Pthreads version, which demanded re-writing functions as kernels with chunk-splitting boilerplate code and a makeshift scheduling policy. Claude assisted here too. It missed the OpenMP idling behavior, however when I spotted the anomaly and was unable to figure out what was going on, it diagnosed the problem immediately, even digging into obscure bug reports. It spotted the OpenCilk clang bug too, but it did not spot my local variable bug.
+
+\noindent\footnotesize
+\textbf{References.}
+[1] GNU libgomp manual, \code{GOMP\_SPINCOUNT}. \url{https://gcc.gnu.org/onlinedocs/libgomp/GOMP_005fSPINCOUNT.html}
+[2] OpenMP API 5.0, Table 2.1 (internal control variables). \url{https://www.openmp.org/spec-html/5.0/openmpsu31.html}
+
+\end{document}

@@ -6,3 +6,9 @@ graph-t-sne-omp
 graph-t-sne-pthreads
 __pycache__/
 
+report/*.aux
+report/*.log
+report/*.out
+report/*.fls
+report/*.fdb_latexmk
+report/*.synctex.gz

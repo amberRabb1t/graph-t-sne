@@ -1,0 +1,16 @@
+\begin{tabular}{lr@{\hspace{6pt}}rrrr@{\hspace{6pt}}rrrr@{\hspace{6pt}}rrr}
+\toprule
+ & \multicolumn{4}{c}{\texttt{k49\_norm\_10NN}} & \multicolumn{4}{c}{\texttt{com-Amazon}} & \multicolumn{4}{c}{\texttt{coPapersDBLP}} \\
+\cmidrule(lr){2-5} \cmidrule(lr){6-9} \cmidrule(lr){10-13}
+Phase & seq.\ (ms) & OMP & Pth. & Cilk & seq.\ (ms) & OMP & Pth. & Cilk & seq.\ (ms) & OMP & Pth. & Cilk \\
+\midrule
+$P$ & 394 & 9.4 & 9.5 & 9.5 & 52.4 & 6.1 & 6.1 & 5.7 & 704 & 8.5 & 8.6 & 8.6 \\
+Attraction & 1.52 & 4.7 & 4.8 & 4.4 & 7.85 & 3.2 & 2.9 & 5.8 & 43.9 & 2.9 & 2.8 & 2.8 \\
+Quadtree & 3.57 & 2.4 & 2.3 & 3.5 & 33.2 & 6.9 & 6.5 & 6.4 & 53.2 & 7.5 & 7.8 & 7.5 \\
+Centers of mass & 0.075 & 1.4 & 1.4 & 2.1 & 0.637 & 2.0 & 2.0 & 1.8 & 1.20 & 2.3 & 2.3 & 2.4 \\
+Walk & 54.5 & 10.8 & 10.3 & 9.0 & 746 & 12.0 & 11.9 & 11.4 & 1261 & 12.0 & 12.3 & 12.1 \\
+Gradient assembly & 0.291 & 1.9 & 2.0 & 2.1 & 2.49 & 5.0 & 4.4 & 4.8 & 4.04 & 5.2 & 5.6 & 5.5 \\
+\midrule
+Whole gradient & 453 & 9.3 & 9.3 & 9.1 & 843 & 10.6 & 10.6 & 10.0 & 2070 & 9.7 & 10.0 & 9.9 \\
+\bottomrule
+\end{tabular}
