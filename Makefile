@@ -4,7 +4,7 @@
 #   make seq omp pthreads cilk
 #   make CILKCC=/opt/opencilk-3.0.0/bin/clang cilk     (if OpenCilk's clang is not first on PATH)
 #
-#   ./graph-t-sne [graph] [leaf capacity] [direct sum 0/1] [theta] [threads]
+#   ./graph-t-sne [graph] [leaf capacity] [run direct sum: 0/1] [theta] [threads] [subset]
 #   OMP_WAIT_POLICY=passive ./graph-t-sne-omp data/coPapersDBLP 16 0 0.5 8    (idle OpenMP threads sleep, not spin)
 #   CILK_NWORKERS=8 ./graph-t-sne-cilk data/coPapersDBLP      (OpenCilk takes its worker count from the environment)
 
@@ -40,3 +40,4 @@ clean:
 	rm -f graph-t-sne graph-t-sne-omp graph-t-sne-pthreads graph-t-sne-cilk
 
 .PHONY: all seq omp pthreads cilk clean
+

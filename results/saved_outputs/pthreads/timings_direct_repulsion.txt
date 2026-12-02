@@ -1,0 +1,6 @@
+timing,XslowerVSbarneshut
+0.207409,32.7085
+timing,XslowerVSbarneshut
+0.207758,32.7562
+timing,XslowerVSbarneshut
+0.215006,33.3332
