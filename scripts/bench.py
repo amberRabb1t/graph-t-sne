@@ -16,10 +16,13 @@ Experiments:
 Each run happens in its own empty scratch directory, so the single record it appends to output/*.txt is exactly that
 run's. The machine (processor, memory, compilers and flags) is saved in results/machine.txt.
 
-Running only some builds (--builds) replaces their rows and keeps the other builds' rows of each experiment, e.g. to
-measure OpenMP again with idle threads sleeping instead of spinning:
-    OMP_WAIT_POLICY=passive python3 scripts/bench.py --builds omp
-The OpenMP wait policy of every OpenMP run is recorded in the CSV (column omp_wait_policy).
+Like CILK_NWORKERS for OpenCilk, the OpenMP runs get OMP_WAIT_POLICY=passive from here: idle threads sleep instead
+of busy-waiting, which otherwise stalls parallel regions by milliseconds once every hardware thread is in use. A value
+you set yourself wins, e.g. to show that effect:
+    OMP_WAIT_POLICY=active python3 scripts/bench.py --builds omp --experiments threads --out results/omp-active
+The policy of every OpenMP run is recorded in the CSV (column omp_wait_policy) and in results/machine.txt.
+
+Running only some builds (--builds) replaces their rows and keeps the other builds' rows of each experiment.
 
 Only the Python standard library is needed here; plot.py needs matplotlib.
 """
@@ -36,6 +39,7 @@ import tempfile
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OMP_WAIT_POLICY = os.environ.get("OMP_WAIT_POLICY", "passive")  # for the OpenMP runs; set it yourself to override
 
 # Build name -> (program, label in the plots)
 BUILDS = {
@@ -108,6 +112,8 @@ def run_once(build, graph, leaf, threads, subset, direct, theta):
     env = dict(os.environ)
     if build == "cilk":
         env["CILK_NWORKERS"] = str(threads)  # OpenCilk takes its worker count from the environment
+    if build == "omp":
+        env["OMP_WAIT_POLICY"] = OMP_WAIT_POLICY  # GCC's OpenMP reads it at startup, like OpenCilk its worker count
 
     with tempfile.TemporaryDirectory(prefix="tsne-bench-") as scratch:
         os.mkdir(os.path.join(scratch, "output"))
@@ -191,6 +197,7 @@ def save_machine(path, cores):
     if os.path.exists("/proc/meminfo"):
         with open("/proc/meminfo") as f:
             lines += ["", "Memory: " + next((l.split(":", 1)[1].strip() for l in f if l.startswith("MemTotal")), "?")]
+    lines += ["", f"OpenMP runs: OMP_WAIT_POLICY={OMP_WAIT_POLICY}"]
     lines += ["", "Compilers:",
               "  gcc: " + first_line(["gcc", "--version"]),
               "  cilk: " + first_line([os.environ.get("CILKCC", "clang"), "--version"])]
@@ -256,7 +263,7 @@ def main():
     save_machine(os.path.join(args.out, "machine.txt"), cores)
 
     done, failed, start = 0, 0, time.time()
-    omp_wait_policy = os.environ.get("OMP_WAIT_POLICY", "default").lower()
+    omp_wait_policy = OMP_WAIT_POLICY.lower()
     for e in experiments:
         path = os.path.join(args.out, f"{e}.csv")
         # Keep the rows of the builds not being run now

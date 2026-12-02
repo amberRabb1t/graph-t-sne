@@ -36,7 +36,15 @@ static inline void RunChunk(range_kernel Kernel, void *Context, int64_t n, int64
 
 #if defined(USE_OPENMP)
 
+    // GCC's OpenMP reads OMP_WAIT_POLICY once, before main, so it cannot be set here. Unset, idle threads busy-wait
+    // for about 3 ms after every parallel region; when every hardware thread is in use, any other program then has to
+    // preempt one of them, and the next region waits for it by whole milliseconds.
     int ParallelSetup(int RequestedThreads) {
+        if (!getenv("OMP_WAIT_POLICY")) {
+            fprintf(stderr, "Note: OMP_WAIT_POLICY is not set, so idle OpenMP threads busy-wait; with every hardware "
+                            "thread in use this can stall each parallel region by milliseconds. Run with "
+                            "OMP_WAIT_POLICY=passive.\n");
+        }
         if (RequestedThreads > 0) {
             omp_set_num_threads(RequestedThreads);
         }
