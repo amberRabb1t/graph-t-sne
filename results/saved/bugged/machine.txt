@@ -1,4 +1,4 @@
-Measured: 2026-12-02 03:37:06 +0200
+Measured: 2026-12-02 05:54:17 +0200
 System: Linux-6.8.0-151-generic-x86_64-with-glibc2.39
 Hardware threads available to the benchmark: 16
 Python: 3.12.3
@@ -18,7 +18,7 @@ lscpu:
 
 Memory: 32783752 kB
 
-OpenMP runs: OMP_WAIT_POLICY=passive
+OpenMP runs: OMP_WAIT_POLICY=active
 
 Compilers:
   gcc: gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
