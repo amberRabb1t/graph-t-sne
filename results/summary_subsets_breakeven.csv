@@ -1,0 +1,5 @@
+build,break_even_n,note
+sequential,394,n ≈ 394
+OpenMP,4056,"n ≈ 4,056"
+Pthreads,1942,"n ≈ 1,942"
+OpenCilk,1389,"n ≈ 1,389"

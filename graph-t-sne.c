@@ -42,6 +42,8 @@ typedef struct {
 } gradient_job;
 
 double Now(void);
+void KeepFirstNodes(graph_t *W, int64_t N);
+
 double LocalScaleByBisection(graph_t Graph, int64_t Index, double MaxAffinity, const int64_t Perplexity, const double OptimTolerance);
 void LocalScaleKernel(void *Context, int64_t Chunk, int64_t Lo, int64_t Hi);
 
@@ -55,15 +57,18 @@ double RepulsionBarnesHut(const quad_tree *Tree, double Theta, double *Frep);
 
 void DirectKernel(void *Context, int64_t Chunk, int64_t Lo, int64_t Hi);
 double RepulsionDirect(const double *Y, int64_t n, double *Frep);
-void PrintRepulsionError(const char *Name, const double *Frep, double Z, const ref_t *R, FILE *ErrorFile);
 void GradientKernel(void *Context, int64_t Chunk, int64_t Lo, int64_t Hi);
 
+void PrintRepulsionError(const char *Name, const double *Frep, double Z, const ref_t *R, FILE *ErrorFile);
+int SaveResults(const char *Graph, double Theta, int64_t n, double *beta, double *Fattr, double *Frep, double Z);
+
 int main(int argc, char **argv) {
-    // Set parameters: ./graph-t-sne [graph] [leaf capacity] [run direct sum: 0/1] [theta] [threads]
+    // Set parameters: ./graph-t-sne [graph] [leaf capacity] [run direct sum: 0/1] [theta] [threads] [subset]
     const char *G = argc > 1 ? argv[1] : "data/k49_norm_10NN";
     const int64_t LeafCapacity = argc > 2 ? atoll(argv[2]) : 16;
     const double theta = argc > 4 ? atof(argv[4]) : 0.5;
     const int Threads = ParallelSetup(argc > 5 ? atoi(argv[5]) : 0);
+    const int64_t Subset = argc > 6 ? atoll(argv[6]) : 0; // 0: the whole graph
 
     const int64_t u = 10; // Target perplexity
     const double AccuracyThreshold = 0.00001;
@@ -80,6 +85,15 @@ int main(int argc, char **argv) {
     ref_t R;
     if (read_ref(G, &R) != 0) {
         return 1;
+    }
+
+    // Optionally keep only the first Subset nodes, the edges among them and their points in Y0, to time a smaller
+    // problem (the nodes of k49_norm_10NN are in random order, so they are a random sample). The reference is for the
+    // whole graph, so a subset is not compared against it.
+    const int HaveReference = !(Subset > 0 && Subset < W.n);
+    if (!HaveReference) {
+        KeepFirstNodes(&W, Subset);
+        S.n = Subset;
     }
 
     // The direct sum is O(n^2): by default only run it on the small graph
@@ -150,40 +164,51 @@ int main(int argc, char **argv) {
     ParallelFor(P.n, GRAIN_SIMPLE, GradientKernel, &GradientJob);
     double TimeGradient = Now() - TimeStart;
 
-    // Error printing and saving
-    FILE *File = fopen("output/errors.txt", "a");
-    fprintf(File, "beta,Fattr,Frep,Z\n");
+    // Error printing and saving (only if running a full graph, since a subset has no reference to compare against)
+    FILE *File;
+    if (HaveReference) {
+        File = fopen("output/errors.txt", "a");
+        fprintf(File, "beta,Fattr,Frep,Z\n");
 
-    double MaxError = 0, SSE = 0;
-    for (int64_t j = 0; j < P.n; ++j) {
-        double Error = fabs(beta[j] - R.beta[j]);
-        if (Error > MaxError) {
-            MaxError = Error;
-        }
-        SSE += Error*Error;
-    }
-    printf("The maximum observed error for beta was %g. The MSE was %g.\n", MaxError, SSE / W.n);
-    fprintf(File, "%g,", MaxError);
-
-    MaxError = 0, SSE = 0;
-    for (int64_t j = 0; j < P.n; ++j) {
-        for (int64_t e = 0; e < 2; ++e) {
-            double Error = fabs(Fattr[2*j+e] - R.Fattr[2*j+e]);
+        double MaxError = 0, SSE = 0;
+        for (int64_t j = 0; j < P.n; ++j) {
+            double Error = fabs(beta[j] - R.beta[j]);
             if (Error > MaxError) {
                 MaxError = Error;
             }
             SSE += Error*Error;
         }
-    }
-    printf("The maximum observed error for Fattr was %g. The MSE was %g.\n", MaxError, SSE / (2*P.n));
-    fprintf(File, "%g,", MaxError);
+        printf("The maximum observed error for beta was %g. The MSE was %g.\n", MaxError, SSE / W.n);
+        fprintf(File, "%g,", MaxError);
 
-    PrintRepulsionError("Barnes-Hut", Frep, Z, &R, File);
-    if (RunDirect) {
-        PrintRepulsionError("Direct", FrepDirect, ZDirect, &R, 0);
-        free(FrepDirect);
+        MaxError = 0, SSE = 0;
+        for (int64_t j = 0; j < P.n; ++j) {
+            for (int64_t e = 0; e < 2; ++e) {
+                double Error = fabs(Fattr[2*j+e] - R.Fattr[2*j+e]);
+                if (Error > MaxError) {
+                    MaxError = Error;
+                }
+                SSE += Error*Error;
+            }
+        }
+        printf("The maximum observed error for Fattr was %g. The MSE was %g.\n", MaxError, SSE / (2*P.n));
+        fprintf(File, "%g,", MaxError);
+
+        PrintRepulsionError("Barnes-Hut", Frep, Z, &R, File);
+        if (RunDirect) {
+            PrintRepulsionError("Direct", FrepDirect, ZDirect, &R, 0);
+        }
+        fclose(File);
     }
-    fclose(File);
+    else {
+        printf("Subset of %ld nodes and %ld edges: no reference to compare against\n", W.n, W.nnz / 2);
+    }
+    free(FrepDirect);
+
+    // Save beta, Fattr, Frep and Z of the whole graph, laid out like its reference
+    if (HaveReference) {
+        SaveResults(G, theta, P.n, beta, Fattr, Frep, Z);
+    }
 
     // Timing printing and saving
     File = fopen("output/timings.txt", "a");
@@ -218,6 +243,7 @@ int main(int argc, char **argv) {
     free_graph(&P);
     free_graph(&W);
     ParallelTeardown();
+
     return 0;
 }
 
@@ -225,6 +251,26 @@ double Now(void) {
     struct timespec Time;
     clock_gettime(CLOCK_MONOTONIC, &Time);
     return Time.tv_sec + 1e-9 * Time.tv_nsec;
+}
+
+// Keep only nodes 0 .. N-1 and the edges among them (the induced subgraph), in place. Column j's kept entries move
+// to the front of the arrays, which never overtakes the entries still to be read.
+void KeepFirstNodes(graph_t *W, int64_t N) {
+    int64_t Kept = 0;
+    for (int64_t j = 0; j < N; ++j) {
+        const int64_t Start = W->colptr[j], End = W->colptr[j+1];
+        W->colptr[j] = Kept;
+        for (int64_t k = Start; k < End; ++k) {
+            if (W->row[k] < N) {
+                W->row[Kept] = W->row[k];
+                W->val[Kept] = W->val[k];
+                ++Kept;
+            }
+        }
+    }
+    W->colptr[N] = Kept;
+    W->n = N;
+    W->nnz = Kept;
 }
 
 double LocalScaleByBisection(graph_t Graph, int64_t Index, double MaxAffinity, const int64_t Perplexity, const double OptimTolerance) {
@@ -467,7 +513,7 @@ void GradientKernel(void *Context, int64_t Chunk, int64_t Lo, int64_t Hi) {
     double *Gradient = Job->Gradient;
     for (int64_t j = Lo; j < Hi; ++j) {
         Gradient[2*j] = 4 * (Fattr[2*j] - Frep[2*j]);
-        Gradient[2*j] = 4 * (Fattr[2*j+1] - Frep[2*j+1]);
+        Gradient[2*j+1] = 4 * (Fattr[2*j+1] - Frep[2*j+1]);
     }
 }
 
@@ -491,4 +537,49 @@ void PrintRepulsionError(const char *Name, const double *Frep, double Z, const r
     if (ErrorFile) {
         fprintf(ErrorFile, "%g,%g\n", MaxError / MaxRef, fabs(Z - R->Z) / R->Z);
     }
+}
+
+// Write beta (n x 1), Fattr and Frep (2 x n: point i is column i), Z and theta to output/<graph>-out.mat, in the same
+// layout as the reference <graph>-ref.mat (MAT 7.3, compressed, the same variable names), so the two can be compared
+// variable by variable. Returns 0 on success.
+int SaveResults(const char *Graph, double Theta, int64_t n, double *beta, double *Fattr, double *Frep, double Z) {
+    const char *Name = strrchr(Graph, '/');
+    Name = Name ? Name + 1 : Graph;
+    char Path[4096];
+    snprintf(Path, sizeof Path, "output/%s-out.mat", Name);
+
+    mat_t *File = Mat_CreateVer(Path, NULL, MAT_FT_MAT73);
+    if (!File) {
+        fprintf(stderr, "Cannot create %s (does the output directory exist?)\n", Path);
+        return -1;
+    }
+    size_t VectorDims[2] = {(size_t)n, 1}, PointDims[2] = {2, (size_t)n}, ScalarDims[2] = {1, 1};
+    struct {
+        const char *Name;
+        size_t *Dims;
+        double *Data;
+    } Variable[] = {
+        {"beta", VectorDims, beta},
+        {"Fattr", PointDims, Fattr},
+        {"Frep", PointDims, Frep},
+        {"Z", ScalarDims, &Z},
+        {"theta", ScalarDims, &Theta}
+    };
+    int Failed = 0;
+    for (size_t v = 0; v < sizeof Variable / sizeof Variable[0]; ++v) {
+        matvar_t *Var = Mat_VarCreate(Variable[v].Name, MAT_C_DOUBLE, MAT_T_DOUBLE, 2, Variable[v].Dims, Variable[v].Data,
+                                      MAT_F_DONT_COPY_DATA);
+        if (!Var || Mat_VarWrite(File, Var, MAT_COMPRESSION_ZLIB) != 0) {
+            Failed = 1;
+        }
+        Mat_VarFree(Var);
+    }
+    Mat_Close(File);
+
+    if (Failed) {
+        fprintf(stderr, "Could not write every variable to %s\n", Path);
+        return -1;
+    }
+    printf("Saved beta, Fattr, Frep and Z to %s\n", Path);
+    return 0;
 }
