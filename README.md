@@ -1,8 +1,13 @@
+## EDIT made (to this README only - no modification on anything else, verifiable by looking at latest commit) after the end of the deadline:
+I have corrected the deadline date (which moved during the assignment), and I want to point out here (**without changing the report**) that when I say in the report "dynamic chunks", I mean "dynamically handed out chunks".
+I had initially used this extreme shorthand to save on space and keep the report under 4 pages, and forgot to change it back after deciding that I had to extend the report to 5 pages.
+I am writing this to prevent confusion - feel free to ignore it if you feel that this is too late a clarification.
+
 # Parallel & Distributed Computer Systems 2026
 # Homework 1
 # Seeing a Graph: t-SNE with Barnes–Hut
 
-## Deadline: Monday, November 30, 2026, 23:59
+## Deadline: Wednesday, December 2, 2026, 17:00
 
 ![MNIST: 70,000 handwritten digits, each a node of a graph linking it to the 100 most similar images. Left: the embedding computed by t-SNE in the plane; nobody told it the digits. Right: the same points, colored by digit. Top: perplexity u = 30; bottom: u = 10.](figures/mnist-embedding.png)
 
